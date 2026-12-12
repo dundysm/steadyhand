@@ -170,6 +170,56 @@ def test_modules_waits_and_labware_the_protocol_calls_waste_are_reported_for_wha
   assert imported.ok and result.ok, (imported.report(), result.report())
 
 
+def test_labware_on_temperature_module_is_drawn_at_raised_height():
+  """Labware on a temperature module is drawn at the module's height above deck."""
+  doc = analysis(
+    {"commandType": "loadModule", "params": {"model": "temperatureModuleV2", "location": {"slotName": "3"}}, "result": {"moduleId": "temp"}},
+    {"commandType": "loadLabware", "params": {"location": {"moduleId": "temp"}, "loadName": PLATE, "namespace": "opentrons", "version": newest(PLATE), "displayName": "cold plate"}, "result": {"labwareId": "cold", "definitionUri": f"opentrons/{PLATE}/{newest(PLATE)}"}},
+    labware("bin", "nest_1_reservoir_195ml", "5", "Liquid Waste"),
+    {"commandType": "temperatureModule/setTargetTemperature", "params": {"moduleId": "temp", "celsius": 4}, "result": {}},
+    {"commandType": "waitForDuration", "params": {"seconds": 60}, "result": {}},
+    at("pickUpTip", "tips", "A1", origin="top", z=0.0),
+    at("aspirate", "trough", "A1", 100.0),
+    at("dispense", "cold", "A1", 100.0),
+    at("aspirate", "cold", "A1", 100.0, z=0.5),
+    at("dispense", "bin", "A1", 100.0, origin="top", z=0.0),
+    here("dropTipInPlace"),
+  )
+  imported, result = rehearsed(doc)
+  assert imported.labware["cold_plate"].on == "temperatureModuleV2"
+  deck = oi.build_deck(imported)
+  cold_plate = deck.get_resource("cold_plate")
+  assert cold_plate.location.z == pytest.approx(35.0)  # DECK_THICKNESS + TEMPERATURE_MODULE_V2_OFFSET
+  notes = "\n".join(imported.notes)
+  assert "drawn at raised height" in notes and "temperature module" in notes
+  assert imported.ok and result.ok, (imported.report(), result.report())
+
+
+def test_labware_on_unknown_module_is_drawn_at_deck_height():
+  """Labware on an unknown module is drawn at deck height."""
+  doc = analysis(
+    {"commandType": "loadModule", "params": {"model": "unknownModule", "location": {"slotName": "3"}}, "result": {"moduleId": "unknown"}},
+    {"commandType": "loadLabware", "params": {"location": {"moduleId": "unknown"}, "loadName": PLATE, "namespace": "opentrons", "version": newest(PLATE), "displayName": "cold plate"}, "result": {"labwareId": "cold", "definitionUri": f"opentrons/{PLATE}/{newest(PLATE)}"}},
+    labware("bin", "nest_1_reservoir_195ml", "5", "Liquid Waste"),
+    {"commandType": "temperatureModule/setTargetTemperature", "params": {"moduleId": "unknown", "celsius": 4}, "result": {}},
+    {"commandType": "waitForDuration", "params": {"seconds": 60}, "result": {}},
+    at("pickUpTip", "tips", "A1", origin="top", z=0.0),
+    at("aspirate", "trough", "A1", 100.0),
+    at("dispense", "cold", "A1", 100.0),
+    at("aspirate", "cold", "A1", 100.0, z=0.5),
+    at("dispense", "bin", "A1", 100.0, origin="top", z=0.0),
+    here("dropTipInPlace"),
+  )
+  imported, result = rehearsed(doc)
+  assert imported.labware["cold_plate"].on == "unknownModule"
+  deck = oi.build_deck(imported)
+  cold_plate = deck.get_resource("cold_plate")
+  assert cold_plate.location.z == pytest.approx(10.0)  # DECK_THICKNESS, fallback when height unknown
+  notes = "\n".join(imported.notes)
+  assert "drawn at deck height" in notes and "module height unknown" in notes
+  assert imported.ok and result.ok, (imported.report(), result.report())
+
+
 def test_a_saved_analysis_is_read_and_anything_else_is_refused(tmp_path):
   saved = tmp_path / "analysis.json"
   saved.write_text(json.dumps(analysis(at("pickUpTip", "tips", "A1", origin="top", z=0.0), here("dropTipInPlace"))))

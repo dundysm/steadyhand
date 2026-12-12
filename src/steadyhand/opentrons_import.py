@@ -527,11 +527,22 @@ def read(
     result.notes.append(
       "liquid sent into the trash is shown going to a waste reservoir that stands beside the deck in the replay"
     )
-  on_things = sorted({f"{item.name} on {item.on}" for item in result.labware.values() if item.on})
-  if on_things:
-    result.notes.append(
-      "stands on a module or an adapter, which the replay draws at deck height and does not model: " + ", ".join(on_things)
-    )
+  on_items = [item for item in result.labware.values() if item.on]
+  if on_items:
+    lines = []
+    for item in on_items:
+      on = item.on
+      if on == "temperatureModuleV2":
+        lines.append(f"{item.name} on {on} drawn at raised height (temperature module)")
+      elif on == "heaterShaker":
+        lines.append(f"{item.name} on {on} drawn at raised height (heater-shaker module)")
+      elif on == "universalFlatAdapter":
+        lines.append(f"{item.name} on {on} drawn at raised height (universal flat adapter)")
+      elif on.startswith("thermocyclerModule"):
+        lines.append(f"{item.name} on {on} drawn at raised height (thermocycler module)")
+      else:
+        lines.append(f"{item.name} on {on} drawn at deck height (module height unknown)")
+    result.notes.append("stands on " + ", ".join(lines))
   if passed:
     result.notes.append("passed over, not rehearsed: " + ", ".join(f"{n} {what}" for what, n in sorted(passed.items())))
   return result
@@ -542,8 +553,15 @@ def read(
 
 def build_deck(imported: Imported):
   """The deck the analysis describes, as PyLabRobot resources."""
-  from pylabrobot.resources import Coordinate, Deck, Trash
+  from pylabrobot.resources import Coordinate, Deck, Resource, Trash
 
+  from .opentrons_robots import (
+    TEMPERATURE_MODULE_V2_OFFSET,
+    HEATER_SHAKER_OFFSET,
+    ADAPTER_UNIVERSAL_FLAT_OFFSET,
+    MAGNET_OFFSET,
+    BLOCK_HEIGHT,
+  )
   from .opentrons_scene import _TRASH, DECK_THICKNESS, SLOT, labware_resource, slot_origin
 
   profile = imported.profile
@@ -560,8 +578,28 @@ def build_deck(imported: Imported):
     deck.assign_child_resource(Trash("trash", *trash_size), location=Coordinate(trash_x, trash_y, DECK_THICKNESS))
     for item in imported.labware.values():
       x, y = slot_origin(profile, _slot(profile, item.slot))
+      height = DECK_THICKNESS
+      module_name = item.on
+      if module_name == "temperatureModuleV2":
+        height = DECK_THICKNESS + TEMPERATURE_MODULE_V2_OFFSET
+        module = Resource("temperature_module", size_x=SLOT[0], size_y=SLOT[1], size_z=TEMPERATURE_MODULE_V2_OFFSET, category="module")
+        deck.assign_child_resource(module, location=Coordinate(x, y, DECK_THICKNESS))
+      elif module_name == "heaterShaker":
+        height = DECK_THICKNESS + HEATER_SHAKER_OFFSET
+        module = Resource("heater_shaker", size_x=SLOT[0], size_y=SLOT[1], size_z=HEATER_SHAKER_OFFSET, category="module")
+        deck.assign_child_resource(module, location=Coordinate(x, y, DECK_THICKNESS))
+      elif module_name == "universalFlatAdapter":
+        height = DECK_THICKNESS + ADAPTER_UNIVERSAL_FLAT_OFFSET
+        module = Resource("universal_flat_adapter", size_x=SLOT[0], size_y=SLOT[1], size_z=ADAPTER_UNIVERSAL_FLAT_OFFSET, category="module")
+        deck.assign_child_resource(module, location=Coordinate(x, y, DECK_THICKNESS))
+      elif module_name.startswith("thermocyclerModule"):
+        height = DECK_THICKNESS + TEMPERATURE_MODULE_V2_OFFSET
+        module = Resource("thermocycler_module", size_x=SLOT[0], size_y=SLOT[1], size_z=TEMPERATURE_MODULE_V2_OFFSET, category="module")
+        deck.assign_child_resource(module, location=Coordinate(x, y, DECK_THICKNESS))
+      else:
+        height = DECK_THICKNESS
       deck.assign_child_resource(
-        labware_resource(item.load_name, item.name, item.body), location=Coordinate(x, y, DECK_THICKNESS)
+        labware_resource(item.load_name, item.name, item.body), location=Coordinate(x, y, height)
       )
     if any(a.labware == WASTE for a in imported.acts):
       deck.assign_child_resource(

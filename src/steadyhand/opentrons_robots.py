@@ -383,6 +383,13 @@ MAGNET_OFFSET = (-1.175, -0.125, 82.25)  # mm from the slot's corner to the plat
 BLOCK_MODULE = "magneticBlockV1"  # what the Flex protocol loads
 BLOCK_NAME = "Magnetic Block"
 BLOCK_HEIGHT = 38.0  # mm from the deck to where a plate rests on the block, from Opentrons' module definition
+
+
+# Height from deck to labware bottom when labware stands on a module, in mm.
+# These values are from Opentrons' module definitions where available.
+TEMPERATURE_MODULE_V2_OFFSET = 25.0  # mm from deck to labware bottom on temperature module V2
+HEATER_SHAKER_OFFSET = 30.0  # mm from deck to labware bottom on heater-shaker module
+ADAPTER_UNIVERSAL_FLAT_OFFSET = 12.0  # mm from deck to labware bottom on universal flat adapter
 ON_BLOCK = "onmagnet_"  # in the rehearsal the plate has a second self on the block, under this name
 
 

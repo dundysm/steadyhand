@@ -94,11 +94,21 @@ Said in the report, by name, every time:
 - **Moving labware, the 96-channel pipette and partial tip pick-up.** The replay follows the
   commands up to the first of these, says which command stopped it, and the run is not called
   clean.
-- **Modules.** Labware on a heater-shaker, a temperature module, a thermocycler or an adapter is
-  drawn at deck height. Module commands, waits and pauses are counted and passed over.
 - **Touch tip, liquid probing, flow rates and delays** are not modelled.
 - **Analysing a protocol runs its Python.** That is how Opentrons' analysis works, in the app
   too. Rehearse files you would be willing to import there.
+
+## Labware on modules and adapters
+
+Labware on a module or adapter is drawn at the correct height above the deck, when Opentrons'
+own definitions provide the module height. The replay raises labware on:
+
+- **Temperature module** (`temperatureModuleV2`): labware drawn ~25 mm above deck
+- **Heater-shaker module**: labware drawn ~30 mm above deck
+- **Universal flat adapter**: labware drawn ~12 mm above deck
+
+When the module height is unknown from Opentrons' definitions, the labware is drawn at deck
+height and noted as such in the report. Module commands, waits and pauses are counted and passed over.
 
 The exit status is 1 when anything is found, when the analysis objects, or when the commands
 could only be followed part of the way.
