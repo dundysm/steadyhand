@@ -88,38 +88,58 @@ def _faults(args: argparse.Namespace) -> int:
 
 
 def _load_checked(path: str):
-  """Read and check a protocol file. Prints what is wrong and returns None when it cannot be read."""
+  """Read and check a protocol file. Returns (check_result, error_dict).
+  On success: (Check_object, None).
+  On failure: (None, dict with error info).
+  """
   from .protocol import ProtocolError, check, load
 
   try:
     protocol = load(path)
   except FileNotFoundError:
-    print(f"steadyhand: cannot find {path}")
-    return None
+    return None, {"type": "not_found", "message": f"steadyhand: cannot find {path}"}
   except ProtocolError as error:
-    print(f"steadyhand check: FAIL  {path} cannot be read as a protocol")
-    print(f"  problems: {len(error.problems)}")
-    for problem in error.problems:
-      print(f"    - {problem}")
-    return None
-  return check(protocol)
+    return None, {
+      "type": "protocol_error",
+      "problems": [{"where": p.where, "message": p.message} for p in error.problems],
+      "path": path,
+    }
+  check_result = check(protocol)
+  return check_result, None
 
 
 def _check(args: argparse.Namespace) -> int:
-  result = _load_checked(args.file)
-  if result is None:
+  check_result, error = _load_checked(args.file)
+  if check_result is None:
+    if args.json:
+      if error["type"] == "not_found":
+        output = {"ok": False, "name": args.file, "problems": [{"where": "file", "message": error["message"]}]}
+      elif error["type"] == "protocol_error":
+        output = {"ok": False, "name": args.file, "problems": error["problems"]}
+      print(json.dumps(output, indent=2))
+      return 1
+    # original text-mode behaviour: print what _load_checked used to print
+    if error["type"] == "not_found":
+      print(f"steadyhand: cannot find {args.file}")
+    elif error["type"] == "protocol_error":
+      print(f"steadyhand check: FAIL  {error['path']} cannot be read as a protocol")
+      for problem in error["problems"]:
+        print(f"    - {problem}")
     return 1
-  print(result.report())
+  if args.json:
+    print(json.dumps(check_result.to_dict(include_moves=args.moves), indent=2))
+    return 0 if check_result.ok else 1
+  print(check_result.report())
   if args.moves:
     print("  moves, in order:")
-    for move in result.moves:
+    for move in check_result.moves:
       if move.kind == "transfer":
         print(f"    step {move.step}  tip {move.tip:<3}  {move.volume:>7g} uL  {move.source} -> {move.destination}")
       elif move.kind == "mix":
         print(f"    step {move.step}  tip {move.tip:<3}  mix {move.times} x {move.volume:g} uL in {move.source}")
       else:
         print(f"    step {move.step}  wait {move.seconds / 60:g} min")
-  return 0 if result.ok else 1
+  return 0 if check_result.ok else 1
 
 
 def _planned(path: str, choices_path: Optional[str] = None, robot_name: Optional[str] = None, gripper: bool = False):
@@ -132,8 +152,14 @@ def _planned(path: str, choices_path: Optional[str] = None, robot_name: Optional
   from .protocol import ProtocolError
   from .robots import choose
 
-  checked = _load_checked(path)
+  checked, error = _load_checked(path)
   if checked is None:
+    if error["type"] == "not_found":
+      print(f"steadyhand: cannot find {error['path']}")
+    elif error["type"] == "protocol_error":
+      print(f"steadyhand check: FAIL  {error['path']} cannot be read as a protocol")
+      for problem in error["problems"]:
+        print(f"    - {problem}")
     return None
   print(checked.report())
   if not checked.ok:
@@ -415,6 +441,7 @@ def main(argv: Optional[List[str]] = None) -> int:
   check = commands.add_parser("check", help="read a protocol file and follow its liquid through every move")
   check.add_argument("file", help="a steadyhand protocol file (YAML)")
   check.add_argument("--moves", action="store_true", help="also list every move the steps expand into")
+  check.add_argument("--json", action="store_true", help="print machine-readable JSON instead of text")
   check.set_defaults(run=_check)
 
   plan = commands.add_parser("plan", help="check a protocol, then choose tips, channels and a deck layout")

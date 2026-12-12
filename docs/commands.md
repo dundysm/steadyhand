@@ -5,7 +5,7 @@
 | Command | What it does |
 | --- | --- |
 | `steadyhand draft NOTES -o FILE` | Has a language model write the protocol file from plain text, and rehearses what it wrote. See [Drafting](drafting.md). |
-| `steadyhand check FILE` | Reads the file and follows the liquid through every move. Add `--moves` to list them. |
+| `steadyhand check FILE` | Reads the file and follows the liquid through every move. Add `--moves` to list them. Add `--json` for machine-readable output. |
 | `steadyhand plan FILE` | Also chooses tips, groups moves into 8-channel commands and lays out the deck. |
 | `steadyhand rehearse FILE` | Also replays the plan in the physics scene and, if nothing collides, writes the script. |
 | `steadyhand emit FILE -o script.py` | Writes the robot's program without rehearsing. |
@@ -26,6 +26,19 @@ is used when no robot is named; the others are under [Robots](robots.md).
   another liquid, carrying that with it. Liquids are told apart by the names they are declared
   under, so two samples under one name are not, and a tip carried down a dilution series is
   not counted.
+
+## `check` with `--json`
+
+Output machine-readable JSON to stdout instead of the text report. The JSON includes:
+
+- **`ok`**: `true` if no problems were found, `false` otherwise.
+- **`name`**: the protocol name.
+- **`summary`**: counts of transfers, mixes, and tips.
+- **`liquid_usage`**: for each declared liquid, how many µL were used and how many were supplied.
+- **`problems`**: a list of objects with `where` (the place in the file) and `message` (the problem description).
+- **`moves`**: the list of moves the steps expand into, only included when `--moves` is also given.
+
+Without `--json` the output is unchanged text report.
 
 ## What `plan` decides
 

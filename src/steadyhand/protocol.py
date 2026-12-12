@@ -808,6 +808,50 @@ class Check:
     lines += [f"    - {p}" for p in self.problems]
     return "\n".join(lines)
 
+  def to_dict(self, include_moves: bool = False) -> dict:
+    transfers = sum(1 for m in self.moves if m.kind == "transfer")
+    mixes = sum(1 for m in self.moves if m.kind == "mix")
+    by_liquid: Dict[str, float] = {}
+    for well, volume in self.drawn.items():
+      name = self._liquid_of.get(well)
+      if name is not None:
+        by_liquid[name] = by_liquid.get(name, 0.0) + volume
+    liquid_usage: Dict[str, Dict[str, int]] = {}
+    for name, volume in by_liquid.items():
+      wells, each = self.protocol.liquids[name]
+      liquid_usage[name] = {"uses": int(round(volume)), "supplied": each * len(wells)}
+    for name, (wells, each) in self.protocol.liquids.items():
+      if name not in liquid_usage:
+        liquid_usage[name] = {"uses": 0, "supplied": each * len(wells)}
+    moves_list: List[dict] = []
+    if include_moves:
+      for move in self.moves:
+        moves_list.append(
+          {
+            "step": move.step,
+            "kind": move.kind,
+            "source": str(move.source) if move.source is not None else None,
+            "destination": str(move.destination) if move.destination is not None else None,
+            "volume": move.volume,
+            "tip": move.tip,
+            "times": move.times,
+            "seconds": move.seconds,
+            "text": move.text,
+            "magnet": move.magnet,
+            "plate": move.plate,
+            "surface": move.surface,
+            "height": move.height,
+          }
+        )
+    return {
+      "ok": self.ok,
+      "name": self.protocol.name,
+      "summary": {"transfers": transfers, "mixes": mixes, "tips": self.tips},
+      "liquid_usage": liquid_usage,
+      "problems": [{"where": p.where, "message": p.message} for p in self.problems],
+      "moves": moves_list,
+    }
+
 
 def _magnet_order(moves: List[Move]) -> List[Problem]:
   """One plate stands on the magnet, and the magnet goes on before it goes off."""
