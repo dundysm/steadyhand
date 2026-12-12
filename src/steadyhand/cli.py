@@ -128,7 +128,6 @@ def _planned(path: str, choices_path: Optional[str] = None, robot_name: Optional
   Returns the robot and its plan, or None when the check or the plan fails. The robot is the one
   asked for, else the one the file names, else the Hamilton STARlet.
   """
-  from .planner import load_choices
   from .protocol import ProtocolError
   from .robots import choose
 
@@ -145,7 +144,7 @@ def _planned(path: str, choices_path: Optional[str] = None, robot_name: Optional
     return None
   if choices_path:
     try:
-      choices = load_choices(choices_path)
+      choices = robot.load_choices(choices_path)
     except FileNotFoundError:
       print(f"steadyhand: cannot find {choices_path}")
       return None
@@ -166,8 +165,6 @@ def _planned(path: str, choices_path: Optional[str] = None, robot_name: Optional
 
 
 def _plan(args: argparse.Namespace) -> int:
-  from .planner import dump_choices
-
   found = _planned(args.file, args.plan, args.robot, getattr(args, "gripper", False))
   if found is None:
     return 1
@@ -176,7 +173,7 @@ def _plan(args: argparse.Namespace) -> int:
     print(f"steadyhand plan: no plan file was written; the choices for the {robot.title} cannot be edited yet")
     return 1
   if args.output:
-    Path(args.output).write_text(dump_choices(planned, source=args.file), encoding="utf-8")
+    Path(args.output).write_text(robot.dump_choices(planned, source=args.file), encoding="utf-8")
     print(f"wrote {args.output}; edit it and pass it back with --plan")
   return 0
 
@@ -266,7 +263,7 @@ def _rehearse(args: argparse.Namespace) -> int:
   if found is None:
     return 1
   robot, planned = found
-  if not robot.takes_plan_file:  # an Opentrons robot: its own deck, and Opentrons' simulator as well
+  if robot.name.startswith("opentrons-"):  # its own deck, and Opentrons' simulator as well
     return _rehearse_opentrons(planned, args)
   kept, keep = _keeper()
   try:

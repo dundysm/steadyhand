@@ -28,6 +28,17 @@ difference; where one could, the order is kept and a fresh tip is used. Volumes 
 Plates go in the first free slots, tip racks after them; waste reservoirs, tip reloads and waits
 work as on the Hamilton.
 
+**Changing what it decided.** `plan FILE --robot opentrons-flex -o plan.yaml` (and the same for
+`opentrons-ot2`) writes the pipetting height, the pipettes and their mounts, and the slot of every
+plate, reservoir, tip rack and waste reservoir to a plan file. Edit it and hand it back with
+`--plan plan.yaml` to `plan`, `rehearse` or `emit`, and the emitted protocol loads its labware in
+the slots the file gives; on the Flex a magnet run's file also names the Magnetic Block's slot
+(`magnet_slot`) and the gripper, when one carries the plate. Delete a section to have it chosen
+again, and delete `slots` after changing `pipettes`, because the tip racks are named after the
+pipettes that take tips from them. The file is read as strictly as a protocol file: a slot that
+does not exist, two things in one slot, and labware left out are refused by name, as is a plan
+file written for the other Opentrons robot. See [Commands](commands.md#change-what-plan-decided).
+
 **Labware.** A protocol file may name a plate or reservoir by its Opentrons load name
 (`corning_96_wellplate_360ul_flat`) when Opentrons' software is installed. Seven are known
 to be the same product in both libraries, and a file that uses only those plans for all three
@@ -62,7 +73,7 @@ would have done, and a narrower tube would need less still. Read the notes of a 
 Hamilton the first draft passes, because the shape of that reservoir's floor is not known there.
 
 **What is missing on the Opentrons robots.** An 8-channel pipette always takes all eight tips,
-so half a column is done one well at a time. No modules or gripper. No plan file to edit.
+so half a column is done one well at a time. No modules or gripper.
 
 **A tight deck.** Eleven slots hold less than a Hamilton deck. When a run does not fit, the plan
 makes room in this order: a pair of pipettes that needs fewer kinds of tip; one size of tip per

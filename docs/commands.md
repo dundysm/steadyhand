@@ -88,6 +88,36 @@ because the tip racks on it are named after the tips. The file is read as strict
 file, and `plan`, `rehearse` and `emit` all take `--plan`. Which channels move together is not in
 the file: that follows from where the wells are.
 
+The Opentrons Flex and OT-2 take a plan file of their own, with the pipettes and the deck slots
+in place of the tips and the carriers:
+
+```
+steadyhand plan examples/serial_dilution.yaml --robot opentrons-flex -o plan.yaml
+steadyhand rehearse examples/serial_dilution.yaml --robot opentrons-flex --plan plan.yaml
+```
+
+```yaml
+steadyhand_plan: "0.1"
+robot: opentrons-flex
+pipetting_height: 1 mm
+pipettes:                 # by mount; left, right, or both
+  left: flex_8channel_1000
+slots:                    # the slot of each plate, reservoir, tip rack and waste reservoir
+  plate: "D1"
+  reservoir: "D2"
+  waste: "D3"
+  tips_200x8_1: "C1"
+```
+
+On an OT-2 the slots are `"1"` to `"11"` (a bare number is read the same), and the pipette names
+are that robot's. A Flex plan whose magnet steps put a plate on the Magnetic Block also carries
+`magnet_slot`, and `gripper: true` when the Flex Gripper carries the plate there. Delete a section
+to have it chosen again; do that for `slots` after changing `pipettes`, because the tip racks are
+named after the pipettes. The file is read as strictly as the Hamilton's: unknown fields, a slot
+that does not exist, two things in one slot, labware left out, and a file written for the other
+robot are all refused by name, and `plan`, `rehearse` and `emit` all take `--plan` on both robots.
+A file with no changes gives the same plan as no file.
+
 ## Watch the run
 
 `replay.html` is one file that needs no network, server or install: open it in a browser, or

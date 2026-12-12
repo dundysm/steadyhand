@@ -549,9 +549,9 @@ def test_cli_plans_rehearses_and_emits_for_the_robot_named(tmp_path, capsys, mon
   assert '"robotType": "OT-2"' in (tmp_path / "ot2.py").read_text()
   capsys.readouterr()
 
-  # A plan file belongs to the Hamilton planner for now.
-  assert main(["plan", str(path), "-o", str(tmp_path / "plan.yaml")]) == 1
-  assert "cannot be edited yet" in capsys.readouterr().out
+  # A plan file can be written for this robot too, and handed back.
+  assert main(["plan", str(path), "-o", str(tmp_path / "plan.yaml")]) == 0
+  assert "robot: opentrons-flex" in (tmp_path / "plan.yaml").read_text()
   assert main(["robots"]) == 0
   assert "opentrons-flex" in capsys.readouterr().out
 
@@ -1011,3 +1011,142 @@ def test_a_file_that_needs_three_pipettes_is_told_which_step_ties_it_to_each():
   assert "only p20_single_gen2 does what steps[1] moves 1 uL" in message
   fixed = ot.plan(check(loads(THREE_PIPETTES.replace("volume: 250 uL, times: 3", "volume: 200 uL, times: 4"))), ot.OT2)
   assert fixed.ok, [p.message for p in fixed.problems]
+
+
+# ---------------------------------------------------------------- a plan file a person can edit
+
+EDITED_WAITS = {
+  ot.FLEX: ("A2", "flex_1channel_1000"),
+  ot.OT2: ("11", "p300_single_gen2"),
+}
+
+
+def test_a_dumped_opentrons_plan_file_read_back_gives_the_same_plan():
+  for profile in (ot.FLEX, ot.OT2):
+    checked = checked_from(WAITS)
+    planned = ot.plan(checked, profile)
+    assert planned.ok, planned.report()
+    again = ot.plan(checked, profile, ot.loads_choices(ot.dump_choices(planned), profile.name))
+    assert again.ok, again.report()
+    assert (again.actions, again.slots, again.pipettes, again.pipetting_height) == (
+      planned.actions, planned.slots, planned.pipettes, planned.pipetting_height
+    )
+    assert ot.emit(again) == ot.emit(planned)
+
+
+def test_an_edited_opentrons_plan_file_changes_slots_pipettes_and_height():
+  for profile, (plate_slot, pipette) in EDITED_WAITS.items():
+    checked = checked_from(WAITS)
+    planned = ot.plan(checked, profile)
+    assert planned.ok, planned.report()
+    text = ot.dump_choices(planned)
+    text = text.replace("pipetting_height: 1 mm", "pipetting_height: 2.5 mm")
+    text = text.replace(next(iter(planned.pipettes.values())), pipette)
+    text = text.replace("tips_200x8_1", "tips_200_1")  # a single channel takes its tips singly
+    text = text.replace(f'plate: "{planned.slots["plate"]}"', f"plate: {plate_slot}")  # unquoted, as a person writes it
+    edited = ot.plan(checked, profile, ot.loads_choices(text, profile.name))
+    assert edited.ok, edited.report()
+    assert edited.pipettes == {"left": pipette}
+    assert edited.slots["plate"] == plate_slot
+    assert edited.pipetting_height == 2.5
+    script = ot.emit(edited)
+    assert "HEIGHT = 2.5" in script
+    assert f'protocol.load_labware("corning_96_wellplate_360ul_flat", "{plate_slot}", label="plate")' in script
+    assert f'protocol.load_instrument("{pipette}", "left")' in script
+
+
+def test_an_opentrons_plan_file_can_put_a_pipette_on_the_other_mount():
+  checked = checked_from(WAITS)
+  planned = ot.plan(checked, ot.FLEX)
+  assert planned.ok, planned.report()
+  text = ot.dump_choices(planned).replace("left: flex_8channel_1000", "right: flex_8channel_1000")
+  edited = ot.plan(checked, ot.FLEX, ot.loads_choices(text, "opentrons-flex"))
+  assert edited.ok, edited.report()
+  assert edited.pipettes == {"right": "flex_8channel_1000"}
+  assert {a.mount for a in edited.actions if a.mount} == {"right"}
+  assert 'protocol.load_instrument("flex_8channel_1000", "right")' in ot.emit(edited)
+
+
+def test_an_opentrons_plan_file_is_read_strictly_and_every_problem_is_listed():
+  bad = """
+steadyhand_plan: "0.1"
+robot: opentrons-flex
+pipetting_height: 2
+speed: fast
+pipettes: {middle: flex_1channel_50, left: nope, right: flex_1channel_50}
+slots: {plate: "Z9", trough: "D1", waste: "D1"}
+magnet_slot: "A3"
+gripper: maybe
+"""
+  with pytest.raises(ProtocolError) as caught:
+    ot.loads_choices(bad, "opentrons-flex")
+  where = {problem.where for problem in caught.value.problems}
+  assert where == {
+    "plan file.speed",
+    "pipetting_height",
+    "pipettes.middle",
+    "pipettes.left",
+    "slots.plate",
+    "slots.waste",
+    "magnet_slot",
+    "gripper",
+  }
+  with pytest.raises(ProtocolError, match="cannot be handed to the Opentrons Flex"):
+    ot.loads_choices('steadyhand_plan: "0.1"\nrobot: opentrons-ot2\n', "opentrons-flex")
+  with pytest.raises(ProtocolError, match="below the well floor"):
+    ot.loads_choices('steadyhand_plan: "0.1"\npipetting_height: -3 mm\n', "opentrons-flex")
+
+
+def test_a_slot_layout_that_does_not_hold_the_opentrons_plan_is_refused():
+  checked = checked_from(WAITS)
+  choices = ot.Choices(slots={"plate": "D1", "trough": "D1", "ghost": "D3"})
+  planned = ot.plan(checked, ot.FLEX, choices)
+  assert not planned.ok
+  said = "\n".join(str(problem) for problem in planned.problems)
+  for expected in ("already given to plate", "no labware named 'ghost'", "nothing gives a slot to tips_200x8_1"):
+    assert expected in said, expected
+
+
+def test_pipettes_named_in_a_plan_file_that_cannot_do_the_work_are_refused():
+  checked = checked_from(WAITS)
+  planned = ot.plan(checked, ot.OT2, ot.Choices(pipettes={"left": "p1000_single_gen2"}))  # cannot mix 50 uL
+  assert not planned.ok
+  message = planned.problems[0].message
+  assert "the pipettes in the plan file (left: p1000_single_gen2) cannot do this work" in message
+
+
+def test_cli_writes_and_takes_back_an_opentrons_plan_file(tmp_path, capsys):
+  for robot, plate_slot in (("opentrons-flex", "A2"), ("opentrons-ot2", "11")):
+    chosen = tmp_path / f"plan-{robot}.yaml"
+    assert main(["plan", str(EXAMPLES / "serial_dilution.yaml"), "--robot", robot, "-o", str(chosen)]) == 0
+    text = chosen.read_text()
+    assert f"robot: {robot}" in text and "slots:" in text
+    text = text.replace('plate: "D1"', f'plate: "{plate_slot}"').replace('plate: "1"', f'plate: "{plate_slot}"')
+    chosen.write_text(text)
+    out = tmp_path / f"{robot}.py"
+    assert main(["emit", str(EXAMPLES / "serial_dilution.yaml"), "--robot", robot, "--plan", str(chosen), "-o", str(out)]) == 0
+    assert f'", "{plate_slot}", label="plate")' in out.read_text()
+    assert main(["plan", str(EXAMPLES / "serial_dilution.yaml"), "--robot", robot, "--plan", str(chosen)]) == 0
+    capsys.readouterr()
+    chosen.write_text('steadyhand_plan: "0.1"\nspeed: fast\n')
+    assert main(["plan", str(EXAMPLES / "serial_dilution.yaml"), "--robot", robot, "--plan", str(chosen)]) == 1
+    assert "cannot be read as a plan file" in capsys.readouterr().out
+
+
+@needs_opentrons
+def test_a_flex_plan_file_can_give_the_magnetic_block_its_slot_and_the_gripper():
+  from steadyhand.protocol import check, loads
+
+  checked = check(loads(BEADS % ("opentrons-flex", "nest_96_wellplate_2ml_deep")))
+  planned = ot.plan(checked, ot.FLEX, gripper=True)
+  assert planned.ok and planned.magnet_slot and planned.gripper, planned.report()
+  text = ot.dump_choices(planned)
+  assert f'magnet_slot: "{planned.magnet_slot}"' in text and "gripper: true" in text
+  free = next(slot for slot in ot.FLEX.slots if slot not in planned.slots.values() and slot != planned.magnet_slot)
+  edited = ot.plan(
+    checked, ot.FLEX, ot.loads_choices(text.replace(f'magnet_slot: "{planned.magnet_slot}"', f'magnet_slot: "{free}"'), "opentrons-flex")
+  )
+  assert edited.ok, edited.report()
+  assert edited.magnet_slot == free and edited.gripper
+  assert f'protocol.load_module("magneticBlockV1", "{free}")' in ot.emit(edited)
+  assert ot.emit(edited).count("use_gripper=True") == 2

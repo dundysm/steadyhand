@@ -517,7 +517,7 @@ def rehearsal_problems(checked: Check, robot: str = "") -> List[Problem]:
   from .replay import rehearse
 
   try:
-    if target.takes_plan_file:  # the Hamilton
+    if target.name == "hamilton-starlet":  # the Hamilton
       from .planner import record_plan
 
       deck, steps = asyncio.run(record_plan(planned))

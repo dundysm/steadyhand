@@ -27,6 +27,10 @@ Choices this planner makes, all deterministic:
   reservoirs, with a pause to empty them; fewer tip racks, with pauses to reload.
 
 What it does not use yet: part of an 8-channel pipette's tips, modules, the gripper.
+
+Three of these can be overridden. `dump_choices` writes the pipetting height, the pipettes
+and their mounts, and the slot of every labware on the deck as a small YAML file; edit it and
+hand it back through `load_choices` and `plan(checked, profile, choices)`.
 """
 
 from __future__ import annotations
@@ -43,7 +47,9 @@ from itertools import combinations
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
-from .protocol import EPS, Check, Labware, Problem, Protocol
+import yaml
+
+from .protocol import EPS, Check, Labware, Problem, Protocol, ProtocolError
 
 # ---------------------------------------------------------------- the robots
 
@@ -325,6 +331,17 @@ class OpentronsPlan:
 
 
 @dataclass
+class Choices:
+  """What a person may decide in place of the planner. The defaults are the planner's own choices."""
+
+  pipetting_height: float = 1.0  # mm above the well floor for every aspirate and dispense
+  pipettes: Optional[Dict[str, str]] = None  # mount ("left" or "right") -> pipette name; None lets the planner choose
+  slots: Optional[Dict[str, str]] = None  # labware name -> deck slot; None lets the planner lay the deck out
+  magnet_slot: Optional[str] = None  # Flex: the Magnetic Block's slot; None lets the planner take the next free one
+  gripper: bool = False  # Flex: the Flex Gripper carries a plate onto the block, not a person
+
+
+@dataclass
 class _Fit:
   """How one pipette would do one tip's work."""
 
@@ -469,21 +486,35 @@ def _tip_by_tip(units: list, waits: Dict[int, Any], sinks: Sequence[str]) -> lis
 def plan(
   checked: Check,
   profile: Profile,
+  choices: Optional[Choices] = None,
   *,
-  pipetting_height: float = 1.0,
+  pipetting_height: Optional[float] = None,
   waste_reservoirs: Optional[int] = None,
   gripper: bool = False,
 ) -> OpentronsPlan:
   """Plan a protocol that has passed `check` for the robot `profile` describes.
 
-  `waste_reservoirs` caps how many waste reservoirs stand on the deck; the planner sets it
-  itself, by planning again, when the deck is too small for all of them.
+  `choices` overrides the pipetting height, the pipettes and their mounts, and the slot of
+  every labware; it is what a plan file edited by a person carries. `waste_reservoirs` caps
+  how many waste reservoirs stand on the deck; the planner sets it itself, by planning
+  again, when the deck is too small for all of them.
   """
+  from dataclasses import replace as _replace
+
   from .planner import _Unit, _units, send_waste
 
   protocol = checked.protocol
   problems: List[Problem] = []
   notes: List[str] = []
+  choices = choices or Choices()
+  pipetting_height = choices.pipetting_height if pipetting_height is None else pipetting_height
+  if pipetting_height != choices.pipetting_height:
+    choices = _replace(choices, pipetting_height=pipetting_height)
+  gripper = gripper or choices.gripper
+  if gripper and profile.robot_type == "OT-2":
+    problems.append(
+      Problem("gripper", "the gripper in a plan file is for the Opentrons Flex; an OT-2 has no gripper")
+    )
 
   def failed() -> OpentronsPlan:
     return OpentronsPlan(profile, protocol, labware, {}, {}, [], {}, problems, pipetting_height, notes)
@@ -675,29 +706,102 @@ def plan(
     at = bisect.bisect_right(starts, index) - 1
     return [starts[at]] if at >= 0 and starts[at] <= index < starts[at] + 8 else []
 
+  # A plan file may name the pipettes and their mounts outright. They are still tried with
+  # their best tips and with only their largest, as below, so a tight deck can still be made
+  # to fit; a pipette a person named stays loaded even when it ends up with nothing to do.
+  forced_pair: Optional[Tuple[Pipette, ...]] = None
+  forced_mounts: Dict[str, str] = {}  # pipette name -> mount
+  if choices.pipettes is not None:
+    by_name = {p.name: p for p in profile.pipettes}
+    named: Dict[str, str] = {}  # pipette name -> mount, for a name written twice
+    ordered: List[Tuple[str, Pipette]] = []
+    if not choices.pipettes:
+      problems.append(Problem("pipettes", "expected at least one pipette, with its mount (left or right)"))
+    for mount, name in choices.pipettes.items():
+      if mount not in ("left", "right"):
+        problems.append(Problem(f"pipettes.{mount}", f"a pipette goes on the left or right mount, not {mount!r}"))
+        continue
+      if name in named:
+        problems.append(
+          Problem(f"pipettes.{mount}", f"{name!r} is already named for the {named[name]} mount")
+        )
+        continue
+      named[name] = mount
+      pipette = by_name.get(name) if isinstance(name, str) else None
+      if pipette is None:
+        problems.append(
+          Problem(
+            f"pipettes.{mount}",
+            f"the {profile.title} has no pipette named {name!r}; pipettes are: {', '.join(by_name)}",
+          )
+        )
+        continue
+      ordered.append((mount, pipette))
+    if problems:
+      return failed()
+    ordered.sort(key=lambda item: ("left", "right").index(item[0]))
+    forced_pair = tuple(pipette for _, pipette in ordered)
+    forced_mounts = {pipette.name: mount for mount, pipette in ordered}
+
   # The pair that moves everything in the fewest draws, among those the deck has room for: every
   # plate, one waste reservoir if any is needed, and one rack of each kind of tip. Each pair is
   # tried twice: with the best tip for each job, and with each pipette held to its largest tip,
   # which needs fewer kinds of rack. Where both fit and draw as often, the best tips win.
   fixed = len(labware) - len(reservoirs) + (1 if reservoirs else 0)
   best: Optional[Tuple[Tuple[int, int, int, int, float], Tuple[Pipette, ...], Dict[int, _Fit], Dict[Tuple[int, ...], _Fit]]] = None
-  for one_size in (False, True):
-    for size in (1, 2):
-      for pair in combinations(profile.pipettes, size):
-        assigned = assign(pair, one_size)
-        if assigned is not None:
-          by_tip, by_set = assigned
-          fits_used = list(by_tip.values()) + list(by_set.values())
-          used_by = tuple(p for p in pair if any(fit.pipette is p for fit in fits_used))
-          kinds = len({(fit.pipette.name, fit.rack) for fit in fits_used})
-          crowded = int(fixed + kinds > len(profile.slots))
-          draws = sum(fit.draws for fit in fits_used)
-          score = (crowded, draws, int(one_size), len(used_by), sum(p.high for p in used_by))
-          if best is None or score < best[0]:
-            best = (score, used_by, by_tip, by_set)
+  options: List[Tuple[Tuple[Pipette, ...], bool]] = (
+    [(forced_pair, False), (forced_pair, True)]
+    if forced_pair is not None
+    else [
+      (pair, one_size)
+      for one_size in (False, True)
+      for size in (1, 2)
+      for pair in combinations(profile.pipettes, size)
+    ]
+  )
+  for pair_option, one_size in options:
+    assigned = assign(pair_option, one_size)
+    if assigned is not None:
+      by_tip, by_set = assigned
+      fits_used = list(by_tip.values()) + list(by_set.values())
+      used_by = (
+        pair_option
+        if forced_pair is not None
+        else tuple(p for p in pair_option if any(fit.pipette is p for fit in fits_used))
+      )
+      kinds = len({(fit.pipette.name, fit.rack) for fit in fits_used})
+      crowded = int(fixed + kinds > len(profile.slots))
+      draws = sum(fit.draws for fit in fits_used)
+      score = (crowded, draws, int(one_size), len(used_by), sum(p.high for p in used_by))
+      if best is None or score < best[0]:
+        best = (score, used_by, by_tip, by_set)
   if best is not None and best[0][2]:
     notes.append("the deck is tight, so each pipette uses one size of tip")
   if best is None and work:
+    if forced_pair is not None:
+      named_text = ", ".join(f"{mount}: {name}" for mount, name in (choices.pipettes or {}).items())
+      reasons: List[str] = []
+      for tip, (volumes, mixes, step) in sorted(work.items()):
+        if any(_fit(p, volumes, mixes) is not None for p in forced_pair if p.channels == 1):
+          continue
+        in_set = any(
+          tip in tips_key and any(_fit(p, *sets[tips_key]) is not None for p in forced_pair if p.channels == 8)
+          for tips_key in sets
+        )
+        if in_set:
+          continue
+        does = f"mixes {max(mixes):g} uL" if mixes else f"moves {min(volumes):g} uL"
+        reasons.append(f"steps[{step}] {does}")
+      amounts = [amount for volumes, mixes, _ in work.values() for amount in volumes + mixes]
+      detail = "; ".join(list(dict.fromkeys(reasons))[:3])
+      problems.append(
+        Problem(
+          "pipettes",
+          f"the pipettes in the plan file ({named_text}) cannot do this work on the {profile.title}"
+          + (f": {detail}" if detail else f": the volumes here run from {min(amounts):g} to {max(amounts):g} uL"),
+        )
+      )
+      return failed()
     wanted = sorted({min(by, key=lambda n: by[n].draws) for by in fits.values()})
     # Say what ties the file to each pipette, so the writer knows which step to change.
     only: Dict[str, str] = {}
@@ -716,7 +820,11 @@ def plan(
     )
     return failed()
   pair, chosen, chosen_sets = (best[1], best[2], best[3]) if best else ((), {}, {})
-  mounts = {p.name: mount for p, mount in zip(pair, ("left", "right"))}
+  mounts = (
+    dict(forced_mounts)
+    if forced_pair is not None
+    else {p.name: mount for p, mount in zip(pair, ("left", "right"))}
+  )
 
   # The order of work. Columns stay where they are; the single moves between them are put together
   # tip by tip where that is safe. Each entry is a wait, one unit, or the eight units of a column.
@@ -797,7 +905,9 @@ def plan(
     # waste reservoirs first: keep as many as still leave room for every rack, and at least one.
     plates = len(labware) - len(reservoirs)
     keep = max(1, min(len(reservoirs) - 1, len(profile.slots) - plates - sum(racks.values())))
-    return plan(checked, profile, pipetting_height=pipetting_height, waste_reservoirs=keep, gripper=gripper)
+    return plan(
+      checked, profile, choices, pipetting_height=pipetting_height, waste_reservoirs=keep, gripper=gripper
+    )
   if free < len(racks):
     problems.append(
       Problem(
@@ -830,9 +940,60 @@ def plan(
     for number in range(1, limit[key] + 1):
       labware[rack_name(key, number)] = key[1]
   slots = dict(zip(labware, profile.slots))
-  magnet_slot = profile.slots[len(labware)] if on_block and len(labware) < len(profile.slots) else ""
-  if on_block and not magnet_slot:
+  if choices.slots is not None:
+    taken: Dict[str, str] = {}  # slot -> the labware given it first
+    for name, slot in choices.slots.items():
+      if slot in taken:
+        problems.append(Problem(f"slots.{name}", f"slot {slot} is already given to {taken[slot]}"))
+      taken.setdefault(slot, name)
+      if slot not in profile.slots:
+        problems.append(
+          Problem(
+            f"slots.{name}",
+            f"{slot!r} is not a slot on the {profile.title}; slots are: {', '.join(profile.slots)}",
+          )
+        )
+      if name not in labware:
+        problems.append(Problem(f"slots.{name}", f"this plan has no labware named '{name}'"))
+    missing = [name for name in labware if name not in choices.slots]
+    if missing:
+      problems.append(
+        Problem(
+          "slots",
+          f"nothing gives a slot to {', '.join(missing)}; add them, or delete the slots section "
+          "to have the deck laid out again",
+        )
+      )
+    if not problems:
+      slots = {name: choices.slots[name] for name in labware}
+  magnet_slot = ""
+  if choices.magnet_slot is not None:
+    if not on_block:
+      problems.append(
+        Problem(
+          "magnet_slot",
+          "the OT-2's magnetic module goes under its plate; it takes no slot of its own"
+          if profile.robot_type == "OT-2"
+          else f"this plan needs no {BLOCK_NAME} slot: no magnet step puts a plate on a {BLOCK_NAME}",
+        )
+      )
+    elif choices.magnet_slot not in profile.slots:
+      problems.append(
+        Problem(
+          "magnet_slot",
+          f"{choices.magnet_slot!r} is not a slot on the {profile.title}; slots are: {', '.join(profile.slots)}",
+        )
+      )
+    elif choices.magnet_slot in slots.values():
+      other = next(name for name, slot in slots.items() if slot == choices.magnet_slot)
+      problems.append(Problem("magnet_slot", f"slot {choices.magnet_slot} is already given to {other} in slots"))
+    else:
+      magnet_slot = choices.magnet_slot
+  elif on_block:
+    magnet_slot = next((slot for slot in profile.slots if slot not in slots.values()), "")
+  if on_block and not magnet_slot and not problems:
     problems.append(Problem("labware", f"no slot is left for the {BLOCK_NAME} the magnet steps need"))
+  if problems:
     return failed()
 
   def reached(well: Any, at: Optional[str], channels: int) -> Tuple[str, ...]:
@@ -928,6 +1089,197 @@ def plan(
     magnet_slot=magnet_slot,
     gripper=gripper and bool(magnet_slot),
   )
+
+
+# ---------------------------------------------------------------- choices a person can edit
+
+CHOICES_VERSION = "0.1"
+_LENGTH = re.compile(r"^\s*(-?[0-9]+(?:\.[0-9]+)?)\s*mm\s*$")
+
+
+def dump_choices(planned: OpentronsPlan, *, source: str = "") -> str:
+  """The pipetting height, pipettes and slots of a plan as a YAML file a person can edit."""
+  lines = [
+    f"# Choices steadyhand made for {source or planned.protocol.name} on the {planned.profile.title}.",
+    "# Edit this file and hand it back with --plan FILE. Delete a section to have it chosen again.",
+    f'steadyhand_plan: "{CHOICES_VERSION}"',
+    f"robot: {planned.profile.name}",
+    "",
+    "# How far above the well floor the tip stops for every aspirate and dispense.",
+    f"pipetting_height: {planned.pipetting_height:g} mm",
+    "",
+    "# The pipettes, by mount. Delete a mount, or the whole section, to have it chosen again.",
+    "pipettes:",
+    *[f"  {mount}: {name}" for mount, name in planned.pipettes.items()],
+    "",
+    "# Where everything sits: the slot of each plate, reservoir, tip rack and waste reservoir.",
+    "slots:",
+    *[f'  {name}: "{slot}"' for name, slot in planned.slots.items()],
+  ]
+  if planned.magnet_slot:
+    lines += [
+      "",
+      "# The Magnetic Block's slot, on the Flex, where a plate is carried for the magnet steps.",
+      f'magnet_slot: "{planned.magnet_slot}"',
+    ]
+  if planned.gripper:
+    lines += [
+      "",
+      "# On the Flex, the Flex Gripper carries the plate onto the block, not a person.",
+      "gripper: true",
+    ]
+  return "\n".join(lines) + "\n"
+
+
+def loads_choices(text: str, profile_name: str = "") -> Choices:
+  """Read a choices file for an Opentrons robot. Raises ProtocolError listing everything wrong with it.
+
+  `profile_name` is the robot the file will be handed to, when the caller knows it; the file's
+  own `robot:` line is checked against it, and against what that robot takes, either way.
+  """
+  problems: List[Problem] = []
+
+  def fail(where: str, message: str) -> None:
+    problems.append(Problem(where, message))
+
+  def keys(value: Any, where: str, required: Tuple[str, ...], optional: Tuple[str, ...] = ()) -> dict:
+    if not isinstance(value, dict):
+      fail(where, f"expected a mapping with {', '.join(required + optional)}")
+      return {}
+    for key in value:
+      if key not in required + optional:
+        fail(f"{where}.{key}", f"unknown field; allowed here: {', '.join(required + optional)}")
+    for key in required:
+      if key not in value:
+        fail(where, f"missing required field '{key}'")
+    return value
+
+  try:
+    data = yaml.safe_load(text)
+  except yaml.YAMLError as error:
+    raise ProtocolError([Problem("plan file", f"not valid YAML: {error}")]) from error
+  top = keys(
+    data,
+    "plan file",
+    ("steadyhand_plan",),
+    ("robot", "pipetting_height", "pipettes", "slots", "magnet_slot", "gripper"),
+  )
+  if "steadyhand_plan" in top and str(top["steadyhand_plan"]) != CHOICES_VERSION:
+    fail("steadyhand_plan", f"this steadyhand reads plan files of version {CHOICES_VERSION}, got {top['steadyhand_plan']!r}")
+  choices = Choices()
+
+  effective: Optional[Profile] = PROFILES.get(profile_name) if profile_name else None
+  if profile_name and effective is None:
+    fail("robot", f"no Opentrons robot called {profile_name!r}; known: {', '.join(PROFILES)}")
+  if "robot" in top:
+    robot_name = top["robot"]
+    if not isinstance(robot_name, str) or robot_name not in PROFILES:
+      fail("robot", f"expected one of {', '.join(PROFILES)}, got {robot_name!r}")
+    elif effective is not None and robot_name != effective.name:
+      fail(
+        "robot",
+        f"this plan file is for the {PROFILES[robot_name].title}; it cannot be handed to the {effective.title}",
+      )
+    elif effective is None:
+      effective = PROFILES[robot_name]
+
+  if "pipetting_height" in top:
+    match = _LENGTH.match(top["pipetting_height"]) if isinstance(top["pipetting_height"], str) else None
+    if match is None:
+      fail("pipetting_height", f"expected a height such as '1 mm', got {top['pipetting_height']!r}")
+    elif float(match.group(1)) < 0:
+      fail("pipetting_height", "a height below the well floor would drive the tip into the plate")
+    else:
+      choices.pipetting_height = float(match.group(1))
+
+  if "pipettes" in top:
+    body = top["pipettes"]
+    if not isinstance(body, dict) or not body:
+      fail("pipettes", "expected a mapping of mount to pipette, such as {left: flex_1channel_50}")
+    else:
+      pipettes: Dict[str, str] = {}
+      named: Dict[str, str] = {}  # pipette name -> mount, for a name given twice
+      for mount, name in body.items():
+        where = f"pipettes.{mount}"
+        if mount not in ("left", "right"):
+          fail(where, f"a pipette goes on the left or right mount, not {mount!r}")
+          continue
+        if not isinstance(name, str) or not name:
+          fail(where, f"expected a pipette name, got {name!r}")
+          continue
+        if name in named:
+          fail(where, f"{name!r} is already named for the {named[name]} mount")
+          continue
+        named[name] = mount
+        if effective is not None and name not in {p.name for p in effective.pipettes}:
+          fail(
+            where,
+            f"the {effective.title} has no pipette named {name!r}; "
+            f"pipettes are: {', '.join(p.name for p in effective.pipettes)}",
+          )
+          continue
+        pipettes[mount] = name
+      choices.pipettes = pipettes
+
+  if "slots" in top:
+    body = top["slots"]
+    if not isinstance(body, dict) or not body:
+      fail("slots", "expected a mapping of labware name to slot, such as {plate: D1}")
+    else:
+      slots: Dict[str, str] = {}
+      taken: Dict[str, Any] = {}  # slot -> the labware given it first
+      for name, slot in body.items():
+        where = f"slots.{name}"
+        if not isinstance(name, str) or not name.isidentifier():
+          fail(where, "expected a labware name of letters, digits and _")
+          continue
+        if isinstance(slot, int) and not isinstance(slot, bool):  # an OT-2 slot written without quotes
+          slot = str(slot)
+        if not isinstance(slot, str) or not slot:
+          fail(where, f"expected a slot such as 'D1', got {slot!r}")
+          continue
+        if slot in taken:
+          fail(where, f"slot {slot} is already given to {taken[slot]}")
+        taken.setdefault(slot, name)
+        if effective is not None and slot not in effective.slots:
+          fail(where, f"{slot!r} is not a slot on the {effective.title}; slots are: {', '.join(effective.slots)}")
+          continue
+        slots[name] = slot
+      choices.slots = slots
+
+  if "magnet_slot" in top:
+    slot = top["magnet_slot"]
+    if isinstance(slot, int) and not isinstance(slot, bool):
+      slot = str(slot)
+    if not isinstance(slot, str) or not slot:
+      fail("magnet_slot", f"expected a slot such as 'D1', got {slot!r}")
+    else:
+      choices.magnet_slot = slot
+      if effective is not None and effective.robot_type == "OT-2":
+        fail("magnet_slot", "the OT-2's magnetic module goes under its plate; it takes no slot of its own")
+      elif effective is not None and slot not in effective.slots:
+        fail("magnet_slot", f"{slot!r} is not a slot on the {effective.title}; slots are: {', '.join(effective.slots)}")
+      if choices.slots and slot in choices.slots.values():
+        other = next(name for name, given in choices.slots.items() if given == slot)
+        fail("magnet_slot", f"slot {slot} is already given to {other} in slots")
+
+  if "gripper" in top:
+    if not isinstance(top["gripper"], bool):
+      fail("gripper", f"expected true or false, got {top['gripper']!r}")
+    else:
+      choices.gripper = top["gripper"]
+      if effective is not None and effective.robot_type == "OT-2" and choices.gripper:
+        fail("gripper", "the gripper is for the Opentrons Flex; an OT-2 has no gripper")
+
+  if problems:
+    raise ProtocolError(problems)
+  return choices
+
+
+def load_choices(path, profile_name: str = "") -> Choices:
+  from pathlib import Path
+
+  return loads_choices(Path(path).read_text(encoding="utf-8"), profile_name)
 
 
 def _follow_surface(
