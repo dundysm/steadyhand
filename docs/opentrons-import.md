@@ -91,14 +91,11 @@ A well the protocol does declare is held to what it declares.
 
 Said in the report, by name, every time:
 
-- **Moving labware, the 96-channel pipette and partial tip pick-up.** The replay follows the
-  commands up to the first of these, says which command stopped it, and the run is not called
-  clean.
-- **Modules.** Labware on a heater-shaker, a temperature module, a thermocycler or an adapter is
-  drawn at deck height. Module commands, waits and pauses are counted and passed over.
+- **The 96-channel pipette and partial tip pick-up.** The replay follows the commands up to the first of these, says which command stopped it, and the run is not called clean.
+- **Moving labware without analysis results.** When Opentrons' analysis does not provide `originLocationSequence` and `eventualDestinationLocationSequence` in the `moveLabware` command's result, the replay stops and says so by name. When the result does provide these sequences, the labware's new slot is tracked and subsequent commands are followed at its new place, with liquid kept with the labware.
+- **Modules.** Labware on a heater-shaker, a temperature module, a thermocycler or an adapter is drawn at deck height. Module commands, waits and pauses are counted and passed over.
 - **Touch tip, liquid probing, flow rates and delays** are not modelled.
-- **Analysing a protocol runs its Python.** That is how Opentrons' analysis works, in the app
-  too. Rehearse files you would be willing to import there.
+- **Analysing a protocol runs its Python.** That is how Opentrons' analysis works, in the app too. Rehearse files you would be willing to import there.
 
 The exit status is 1 when anything is found, when the analysis objects, or when the commands
 could only be followed part of the way.

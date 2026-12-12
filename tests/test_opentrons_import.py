@@ -150,6 +150,43 @@ def test_what_the_replay_does_not_follow_stops_it_by_name_and_the_run_is_not_cal
   assert "96-channel" in oi.read(ninety_six).stopped
 
 
+def test_move_labware_between_slots_then_pipettes():
+  move = {
+    "commandType": "moveLabware",
+    "params": {"labwareId": "plate", "newLocation": {"slotName": "3"}, "strategy": "automatedMove"},
+    "result": {"originLocationSequence": [{"slotName": "1"}], "eventualDestinationLocationSequence": [{"slotName": "3"}]},
+  }
+  imported, result = rehearsed(analysis(
+    at("pickUpTip", "tips", "A1", origin="top", z=0.0), at("aspirate", "trough", "A1", 50.0),
+    at("dispense", "plate", "A1", 50.0), move,
+    at("aspirate", "plate", "A1", 30.0), at("dispense", "plate", "A2", 30.0), here("dropTipInPlace"),
+  ))  # fmt: skip
+  assert imported.ok, imported.report()
+  assert "moveLabware" not in imported.stopped
+  assert imported.followed == 11 and imported.commands == 11
+  assert [a.kind for a in imported.acts] == ["pick_up", "aspirate", "dispense", "aspirate", "dispense", "drop"]
+  # The plate was moved to slot 3
+  assert imported.labware["assay_plate"].slot == "3"
+  # Liquid from the moved plate is tracked in assumed
+  assert ("assay_plate", "A1") in imported.assumed
+
+  ninety_six = analysis(at("pickUpTip", "tips", "A1", origin="top", z=0.0))
+  ninety_six["commands"][3] = pipette("p1000_96")
+  assert "96-channel" in oi.read(ninety_six).stopped
+
+
+def test_move_labware_still_refused():
+  move = {"commandType": "moveLabware", "params": {"labwareId": "plate", "newLocation": {"slotName": "3"}, "strategy": "manualMoveWithPause"}, "result": {}}
+  imported, result = rehearsed(analysis(
+    at("pickUpTip", "tips", "A1", origin="top", z=0.0), at("aspirate", "trough", "A1", 50.0), at("dispense", "plate", "A1", 50.0),
+    move, at("aspirate", "plate", "A1", 50.0), at("dispense", "plate", "A2", 50.0), here("dropTipInPlace"),
+  ))  # fmt: skip
+  assert not imported.ok and "moveLabware, which the replay does not follow yet" in imported.stopped
+  assert imported.followed == 7 and imported.commands == 11 and "followed 7 of 11 commands" in imported.report()
+  assert [a.kind for a in imported.acts] == ["pick_up", "aspirate", "dispense"]
+  assert result.ok and len(result.steps) == 3
+
+
 def test_modules_waits_and_labware_the_protocol_calls_waste_are_reported_for_what_they_are():
   doc = analysis(
     {"commandType": "loadModule", "params": {"model": "temperatureModuleV2", "location": {"slotName": "3"}}, "result": {"moduleId": "temp"}},

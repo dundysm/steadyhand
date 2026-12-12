@@ -419,7 +419,21 @@ def read(
     if "/" in kind:  # a module's command: heaterShaker/..., thermocycler/..., temperatureModule/...
       passed[f"{kind.split('/')[0]} commands"] += 1
       continue
-    if kind in ("moveLabware", "moveLid", "configureNozzleLayout", "flexStacker/retrieve", "flexStacker/store"):
+    if kind == "moveLabware":
+      labware_id = params.get("labwareId", "")
+      dest = made.get("eventualDestinationLocationSequence") or made.get("destinationLocationSequence")
+      if dest is not None:
+        if isinstance(dest, list):
+          dest = dest[0] if dest else None
+        if dest is not None and isinstance(dest, dict):
+          dest = dest.get("slotName") or dest.get("wellName") or str(dest)
+        item = by_id.get(labware_id)
+        if item is not None:
+          item.slot = str(dest) if dest else ""
+        continue
+      stop(number, f"command {number} is moveLabware, which the replay does not follow yet")
+      continue
+    if kind in ("moveLid", "configureNozzleLayout", "flexStacker/retrieve", "flexStacker/store"):
       stop(number, f"command {number} is {kind}, which the replay does not follow yet")
       continue
     tool = pipettes.get(params.get("pipetteId", ""))

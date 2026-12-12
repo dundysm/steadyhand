@@ -62,11 +62,14 @@
   the last two with the gaps listed under [Robots](robots.md). The physics rehearsal alone works
   on any PyLabRobot deck.
 - **Opentrons protocols you already have.** [Rehearsing one](opentrons-import.md) follows its
-  liquid and replays its pipetting. It stops, and says where, at the first command that moves
-  labware, uses the 96-channel pipette or picks up part of a column of tips. Labware on a module
-  or an adapter is drawn at deck height, and module commands are passed over. It has been run on
-  steadyhand's own programs and on protocols written for its tests, not yet on a library of
-  other people's.
+   liquid and replays its pipetting. When Opentrons' analysis provides `originLocationSequence`
+   and `eventualDestinationLocationSequence` in the `moveLabware` command's result, the labware's
+   new slot is tracked and subsequent commands are followed at its new place, with liquid kept
+   with the labware. When the analysis does not provide these sequences, the replay stops and
+   says where, at the first command that moves labware, uses the 96-channel pipette or picks up
+   part of a column of tips. Labware on a module or an adapter is drawn at deck height, and
+   module commands are passed over. It has been run on steadyhand's own programs and on protocols
+   written for its tests, not yet on a library of other people's.
 - **PyLabRobot 1.0.** steadyhand targets the 0.2 line, the current stable release.
 - **Exact shapes.** Round wells are treated as square, tip-rack holes are not modelled, and a
   tip's width is a nominal cone because PyLabRobot stores tip length but not width.
