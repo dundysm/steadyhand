@@ -1,0 +1,18 @@
+steadyhand: 0.1
+name: Bead cleanup
+description: >
+  Bead cleanup: magnet on, wait for beads to gather, remove liquid to waste,
+  wash with ethanol, remove again, magnet off.
+robot: opentrons-ot2
+labware:
+  beads: {type: nest_96_wellplate_2ml_deep}
+  trough: {type: nest_12_reservoir_15ml}
+liquids:
+  wash: {in: trough/A1, volume: 10 mL}
+  sample: {in: beads/A1:H1, volume: 100 uL}
+steps:
+  - magnet: {plate: beads, state: on}
+  - wait: {duration: 2 min}
+  - transfer: {from: beads/A1:H1, to: waste, volume: 90 uL}
+  - magnet: {plate: beads, state: off}
+  - transfer: {from: trough/A1, to: beads/A1:H1, volume: 200 uL, mix_after: {times: 5, volume: 150 uL}}
