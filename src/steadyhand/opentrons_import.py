@@ -80,6 +80,15 @@ class Act:
   volume: float = 0.0  # uL of liquid per channel; air is left out
   height: float = 0.0  # mm the tip's end is above the well floor
   command: int = 0  # the command's place in the analysis, counting from 1
+  channels: Tuple[int, ...] = ()  # the pipette's channels in use, by row from the back; empty is all of them
+
+
+@dataclass(frozen=True)
+class _Nozzles:
+  """Which nozzles a pipette layout uses, by row from the back, and which row goes to the well a command names."""
+
+  rows: Tuple[int, ...]
+  primary: int
 
 
 @dataclass
@@ -266,8 +275,53 @@ def _least(pipette: str) -> float:
   return next((least for start, least in _LEAST if pipette.startswith(start)), 0.0)
 
 
-def _wells_reached(body: Dict[str, Any], well: str, channels: int) -> Optional[Tuple[str, ...]]:
-  """The wells an action at `well` reaches with this many channels; None when they do not fit the labware."""
+def _nozzle(name: str) -> Optional[Tuple[int, int]]:
+  """A nozzle name as (row, column) indices, or None when it is not one."""
+  match = re.fullmatch(r"([A-H])(\d{1,2})", name)
+  if match is None:
+    return None
+  return ord(match.group(1)) - ord("A"), int(match.group(2)) - 1
+
+
+def _layout(config: Dict[str, Any], channels: int) -> Optional[_Nozzles]:
+  """The nozzles a configureNozzleLayout names, or None when they cannot be mapped to this pipette.
+
+  A partial layout is a rectangle of nozzles with its back-left and front-right corners given,
+  sent as style QUADRANT for both a quadrant and an 8-channel's partial column.
+  """
+  style = str(config.get("style") or "ALL").upper()
+  if style == "ALL":
+    return _Nozzles(tuple(range(channels)), 0)
+  primary = _nozzle(str(config.get("primaryNozzle") or ""))
+  if primary is None:
+    return None
+  if style == "SINGLE":
+    back_left = front_right = primary
+  elif style == "QUADRANT":
+    back_left = _nozzle(str(config.get("backLeftNozzle") or ""))
+    front_right = _nozzle(str(config.get("frontRightNozzle") or ""))
+    if back_left is None or front_right is None:
+      return None
+  else:  # ROW and COLUMN are layouts of the 96-channel pipette, which is not followed
+    return None
+  (back_row, back_column), (front_row, front_column) = back_left, front_right
+  if back_row > front_row or back_column != 0 or front_column != 0:
+    return None  # an 8-channel pipette has one column of nozzles
+  rows = tuple(range(back_row, front_row + 1))
+  if rows[-1] >= channels or primary[0] not in rows:
+    return None
+  return _Nozzles(rows, primary[0])
+
+
+def _wells_reached(
+  body: Dict[str, Any], well: str, channels: int, nozzles: Optional[_Nozzles] = None
+) -> Optional[Tuple[str, ...]]:
+  """The wells an action at `well` reaches with this many channels; None when they do not fit the labware.
+
+  `nozzles` is the pipette's layout; None is its default, all of them. The nozzle the layout
+  starts from goes to `well` and the rest follow at their own distance, every other row on a
+  384-well plate because its wells are half as far apart.
+  """
   if channels == 1:
     return (well,)
   column = next((c for c in body["ordering"] if well in c), None)
@@ -275,13 +329,19 @@ def _wells_reached(body: Dict[str, Any], well: str, channels: int) -> Optional[T
     return None
   rows = len(column)
   if rows == 1:
-    return (well,) * 8  # eight channels in one trough well
+    return (well,) * (channels if nozzles is None else len(nozzles.rows))  # every channel in one trough well
   start = column.index(well)
   stride = {8: 1, 16: 2}.get(rows)
   if stride is None:
     return None
-  reached = column[start::stride][:8]
-  return tuple(reached) if len(reached) == 8 else None
+  offsets = range(channels) if nozzles is None else [row - nozzles.primary for row in nozzles.rows]
+  reached = []
+  for offset in offsets:
+    at = start + offset * stride
+    if not 0 <= at < len(column):
+      return None
+    reached.append(column[at])
+  return tuple(reached)
 
 
 def read(
@@ -311,6 +371,7 @@ def read(
   adapters: Dict[str, Tuple[str, str, str]] = {}  # labware id of an adapter or of anything not built -> (what, slot, on)
   pipettes: Dict[str, Tuple[str, str, int]] = {}  # pipette id -> (mount, name, channels)
   state: Dict[str, Dict[str, Any]] = {}  # pipette id -> what its tips hold and where they are
+  layouts: Dict[str, _Nozzles] = {}  # pipette id -> the nozzles its current layout uses
   passed = Counter()
   air_draws = 0
   small: Counter = Counter()
@@ -363,6 +424,7 @@ def read(
       pipettes[made.get("pipetteId", "")] = (str(params.get("mount", "left")), str(params.get("pipetteName", "")), channels)
       result.pipettes[str(params.get("mount", "left"))] = (str(params.get("pipetteName", "")), channels)
       state[made.get("pipetteId", "")] = {"tip": False, "liquid": 0.0, "air": 0.0, "at": None}
+      layouts[made.get("pipetteId", "")] = _Nozzles(tuple(range(channels)), 0)
       continue
     if kind == "loadLabware":
       found = place(params.get("location"))
@@ -419,7 +481,27 @@ def read(
     if "/" in kind:  # a module's command: heaterShaker/..., thermocycler/..., temperatureModule/...
       passed[f"{kind.split('/')[0]} commands"] += 1
       continue
-    if kind in ("moveLabware", "moveLid", "configureNozzleLayout", "flexStacker/retrieve", "flexStacker/store"):
+    if kind == "configureNozzleLayout":
+      tool = pipettes.get(params.get("pipetteId", ""))
+      if tool is None:
+        passed[kind] += 1
+        continue
+      _, pipette, channels = tool
+      if channels == 96:
+        stop(number, f"command {number} uses the 96-channel {pipette}, which the replay does not follow yet")
+        continue
+      config = params.get("configurationParams") or params
+      layout = _layout(config, channels)
+      if layout is None:
+        stop(
+          number,
+          f"command {number} is configureNozzleLayout with style {config.get('style', '?')}, "
+          "which the replay cannot map to wells",
+        )
+        continue
+      layouts[params["pipetteId"]] = layout
+      continue
+    if kind in ("moveLabware", "moveLid", "flexStacker/retrieve", "flexStacker/store"):
       stop(number, f"command {number} is {kind}, which the replay does not follow yet")
       continue
     tool = pipettes.get(params.get("pipetteId", ""))
@@ -439,26 +521,31 @@ def read(
         what = adapters.get(params.get("labwareId", ""), ("labware that was not loaded",))[0]
         stop(number, f"command {number} ({kind}) goes to {what}, which is not on the deck the replay built")
         return None
-      reached = _wells_reached(item.body, well, channels)
+      reached = _wells_reached(item.body, well, channels, layouts[params["pipetteId"]])
       if reached is None:
-        stop(number, f"command {number} ({kind}) sends {channels} channels to {item.name}/{well}, where they do not fit")
+        tips = len(layouts[params["pipetteId"]].rows)
+        stop(number, f"command {number} ({kind}) sends {tips} channels to {item.name}/{well}, where they do not fit")
         return None
       return item, well, reached
+
+    def in_use() -> Tuple[int, ...]:
+      """The pipette's channels the current layout leaves in use, by row from the back."""
+      return layouts[params["pipetteId"]].rows
 
     if kind == "pickUpTip":
       found = target()
       if found:
         item, well, reached = found
-        result.acts.append(Act("pick_up", mount, item.name, reached, command=number))
+        result.acts.append(Act("pick_up", mount, item.name, reached, command=number, channels=in_use()))
         held.update(tip=True, liquid=0.0, air=0.0, at=None)
       continue
     if kind in ("dropTip", "dropTipInPlace"):
       item = by_id.get(params.get("labwareId", "")) if kind == "dropTip" else None
       if item is not None and item.tips:
-        reached = _wells_reached(item.body, str(params.get("wellName", "")), channels)
-        result.acts.append(Act("return", mount, item.name, reached or (), command=number))
+        reached = _wells_reached(item.body, str(params.get("wellName", "")), channels, layouts[params["pipetteId"]])
+        result.acts.append(Act("return", mount, item.name, reached or (), command=number, channels=in_use()))
       else:
-        result.acts.append(Act("drop", mount, command=number))
+        result.acts.append(Act("drop", mount, command=number, channels=in_use()))
       held.update(tip=False, liquid=0.0, air=0.0, at=None)
       continue
     if kind == "moveToWell":
@@ -466,7 +553,7 @@ def read(
       well = str(params.get("wellName", ""))
       held["at"] = None
       if item is not None and well in item.body["wells"] and not item.tips:
-        reached = _wells_reached(item.body, well, channels)
+        reached = _wells_reached(item.body, well, channels, layouts[params["pipetteId"]])
         if reached is not None:
           held["at"] = (item, reached, height(params, item, well), item.trash)
       continue
@@ -496,7 +583,7 @@ def read(
       if 0.0 < volume < _least(pipette):
         small[(pipette, volume)] += 1
       held["liquid"] += volume
-      result.acts.append(Act("aspirate", mount, at[0].name, at[1], volume, at[2], number))
+      result.acts.append(Act("aspirate", mount, at[0].name, at[1], volume, at[2], number, in_use()))
       continue
     # a dispense or a blow-out: the air under the liquid leaves first
     if kind in ("blowout", "blowOut", "blowOutInPlace"):
@@ -509,9 +596,9 @@ def read(
     if out <= 1e-9:
       continue
     if at is None or at[3]:
-      result.acts.append(Act("dispense", mount, WASTE, ("A1",) * channels, out, 0.0, number))
+      result.acts.append(Act("dispense", mount, WASTE, ("A1",) * len(in_use()), out, 0.0, number, in_use()))
     else:
-      result.acts.append(Act("dispense", mount, at[0].name, at[1], out, at[2], number))
+      result.acts.append(Act("dispense", mount, at[0].name, at[1], out, at[2], number, in_use()))
 
   result.labware = {item.name: item for item in by_id.values() if not item.trash}
   if not result.stopped:
@@ -649,7 +736,9 @@ def follow_liquid(imported: Imported, deck) -> None:
           imported.problems.append(
             f"command {act.command} fills {key[0]}/{key[1]} to {held[key]:,.1f} uL, and the well holds {capacity:,.0f} uL"
           )
-    resolved.append(act if tall == act.height else Act(act.kind, act.mount, act.labware, act.wells, act.volume, tall, act.command))
+    resolved.append(
+      act if tall == act.height else Act(act.kind, act.mount, act.labware, act.wells, act.volume, tall, act.command, act.channels)
+    )
   imported.acts = resolved
   imported.final = held
 
@@ -677,7 +766,8 @@ async def record(imported: Imported, deck) -> List[Step]:
       handler = LiquidHandler(backend=backend, deck=deck)
       await handler.setup()
       for act in imported.acts:
-        use = channels[act.mount]
+        # A partial layout puts tips on some of the pipette's channels only: use exactly those.
+        use = [channels[act.mount][i] for i in act.channels] if act.channels else channels[act.mount]
         try:
           if act.kind == "drop":
             await handler.discard_tips(use_channels=use)
@@ -691,7 +781,8 @@ async def record(imported: Imported, deck) -> List[Step]:
             await handler.drop_tips(items, use_channels=use)
             continue
           together = len(items) > 1 and len(set(act.wells)) == 1
-          offsets = [Coordinate(0, (3.5 - i) * PITCH if together else 0, 0) for i in range(len(items))]
+          middle = (len(items) - 1) / 2  # tips together in one trough well are centred in it
+          offsets = [Coordinate(0, (middle - i) * PITCH if together else 0, 0) for i in range(len(items))]
           send = handler.aspirate if act.kind == "aspirate" else handler.dispense
           tall = max(act.height, 0.05) if act.labware != WASTE else 5.0
           await send(

@@ -65,6 +65,10 @@ def liquid(lab, volumes):
   return {"commandType": "loadLiquid", "params": {"liquidId": "l", "labwareId": lab, "volumeByWell": volumes}, "result": {}}
 
 
+def nozzle(style, **more):
+  return {"commandType": "configureNozzleLayout", "params": {"pipetteId": "pip", "configurationParams": {"style": style, **more}}, "result": {}}
+
+
 def analysis(*commands, robot="OT-2 Standard"):
   deck = [labware("tips", TIPS, "4"), labware("plate", PLATE, "1", "assay plate"), labware("trough", TROUGH, "2", "reagents")]
   return {"robotType": robot, "metadata": {"protocolName": "by hand"}, "config": {"apiVersion": [2, 19]}, "errors": [], "commands": [*deck, pipette(), *commands]}
@@ -132,6 +136,71 @@ def test_eight_channels_reach_a_column_one_trough_well_or_every_other_row_of_a_3
   assert imported.pipettes == {"left": ("p300_multi_gen2", 8)} and imported.ok and result.ok, (imported.report(), result.report())
   assert len(result.steps) == 32  # four actions, eight channels each
   assert all(abs(result.volumes[f"assay_plate_well_{row}2"] - 50.0) < 1e-6 for row in "ABCDEFGH")
+
+
+def test_a_single_nozzle_layout_picks_up_one_tip_and_follows_the_liquid_for_that_one_well():
+  doc = analysis(
+    liquid("trough", {"A1": 5000.0}),
+    nozzle("SINGLE", primaryNozzle="H1"),
+    at("pickUpTip", "tips", "H1", origin="top", z=0.0),
+    at("aspirate", "trough", "A1", 100.0), at("dispense", "plate", "A1", 100.0),
+    here("dropTipInPlace"),
+  )  # fmt: skip
+  doc["commands"][3] = pipette("p300_multi_gen2")
+  imported, result = rehearsed(doc)
+  assert imported.ok and result.ok, (imported.report(), result.report())
+  pick = next(a for a in imported.acts if a.kind == "pick_up")
+  assert pick.wells == ("H1",) and pick.channels == (7,)
+  assert [(a.kind, a.wells) for a in imported.acts if a.kind in ("aspirate", "dispense")] == [
+    ("aspirate", ("A1",)), ("dispense", ("A1",)),
+  ]  # fmt: skip
+  assert len(result.steps) == 4  # one channel picks up, draws, delivers and drops
+  assert abs(result.volumes["assay_plate_well_A1"] - 100.0) < 1e-6
+  assert abs(result.volumes["reagents_well_A1"] - 4900.0) < 1e-6
+
+
+def test_a_partial_column_picks_up_only_its_tips_and_each_tip_reaches_its_own_well():
+  doc = analysis(
+    liquid("trough", {"A1": 5000.0}),
+    nozzle("QUADRANT", primaryNozzle="H1", frontRightNozzle="H1", backLeftNozzle="D1"),
+    at("pickUpTip", "tips", "H1", origin="top", z=0.0),
+    at("aspirate", "trough", "A1", 100.0), at("dispense", "plate", "H1", 100.0),
+    here("dropTipInPlace"),
+  )  # fmt: skip
+  doc["commands"][3] = pipette("p300_multi_gen2")
+  imported, result = rehearsed(doc)
+  assert imported.ok and result.ok, (imported.report(), result.report())
+  assert [a.wells for a in imported.acts if a.kind == "pick_up"] == [("D1", "E1", "F1", "G1", "H1")]
+  assert imported.acts[0].channels == (3, 4, 5, 6, 7)
+  assert len(result.steps) == 20  # five tips, each picking up, drawing, delivering and dropping
+  assert all(abs(result.volumes[f"assay_plate_well_{row}1"] - 100.0) < 1e-6 for row in "DEFGH")
+  assert abs(result.volumes["reagents_well_A1"] - 4500.0) < 1e-6  # five tips drew from it
+
+
+def test_a_layout_the_replay_cannot_map_to_wells_stops_it_by_name():
+  doc = analysis(
+    nozzle("QUADRANT", primaryNozzle="A1", frontRightNozzle="D12", backLeftNozzle="A1"),
+    at("pickUpTip", "tips", "A1", origin="top", z=0.0),
+  )  # fmt: skip
+  doc["commands"][3] = pipette("p300_multi_gen2")
+  imported = oi.read(doc)
+  assert not imported.ok and not imported.acts
+  assert "configureNozzleLayout" in imported.stopped and "cannot map to wells" in imported.stopped
+  assert imported.followed == 4 and "followed 4 of 6 commands" in imported.report()
+
+
+def test_an_all_layout_reaches_the_same_column_as_no_layout_at_all():
+  commands = [
+    liquid("trough", {"A1": 5000.0}),
+    at("pickUpTip", "tips", "A1", origin="top", z=0.0),
+    at("aspirate", "trough", "A1", 50.0), at("dispense", "plate", "A2", 50.0),
+    here("dropTipInPlace"),
+  ]  # fmt: skip
+  plain, configured = analysis(*commands), analysis(nozzle("ALL"), *commands)
+  plain["commands"][3] = pipette("p300_multi_gen2")
+  configured["commands"][3] = pipette("p300_multi_gen2")
+  assert [(a.kind, a.wells) for a in oi.read(configured).acts] == [(a.kind, a.wells) for a in oi.read(plain).acts]
+  assert oi.read(configured).acts[0].wells == tuple(f"{row}1" for row in "ABCDEFGH")
 
 
 def test_what_the_replay_does_not_follow_stops_it_by_name_and_the_run_is_not_called_clean():

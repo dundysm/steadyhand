@@ -78,7 +78,10 @@ A well the protocol does declare is held to what it declares.
   stands beside the deck in the replay. Labware the protocol itself names waste or trash is
   treated as waste too, so a draw that ends there is a removal and may empty a well.
 - **Eight channels** reach a column of an 8-row plate, every other row of a 384-well plate, or
-  one trough well together.
+  one trough well together. A nozzle layout set with `configure_nozzle_layout` is followed:
+  a partial layout picks up only its own tips, and draws and deliveries touch only the wells
+  those tips reach, with the liquid followed tip by tip. A layout that cannot be mapped to
+  wells stops the replay by name.
 - **Custom labware.** Pass the definitions with `--labware`, a file or a folder, as many times
   as needed. They go to Opentrons' analysis and to the replay.
 - **A saved analysis.** `steadyhand rehearse analysis.json` reads an analysis you already have,
@@ -91,9 +94,8 @@ A well the protocol does declare is held to what it declares.
 
 Said in the report, by name, every time:
 
-- **Moving labware, the 96-channel pipette and partial tip pick-up.** The replay follows the
-  commands up to the first of these, says which command stopped it, and the run is not called
-  clean.
+- **Moving labware and the 96-channel pipette.** The replay follows the commands up to the
+  first of these, says which command stopped it, and the run is not called clean.
 - **Modules.** Labware on a heater-shaker, a temperature module, a thermocycler or an adapter is
   drawn at deck height. Module commands, waits and pauses are counted and passed over.
 - **Touch tip, liquid probing, flow rates and delays** are not modelled.
