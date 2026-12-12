@@ -243,7 +243,8 @@ def capacity(container: Container) -> float:
   sold as 500 uL, 585 uL for one sold as 250 uL.
   """
   stated = float(container.max_volume)
-  named = named_volume(str(getattr(container.parent, "model", "") or ""))
+  model = str(getattr(container.parent, "model", "") or "") or str(getattr(container, "model", "") or "")
+  named = named_volume(model)
   if named is not None and stated > named:
     stated = named  # a plate sold as 500 uL is filled to 500 uL, whatever its outline would hold
   if not container.supports_compute_height_volume_functions():

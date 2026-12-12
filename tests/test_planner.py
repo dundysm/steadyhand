@@ -527,3 +527,26 @@ steps:
   result = asyncio.run(rehearse_plan(planned))
   assert result.ok, result.report()
   assert {issue.kind for issue in result.liquid} == {"ends_in_air"}  # noted: the tip cannot reach the last of it
+
+
+def test_a_protocol_that_draws_from_a_tube_rack_plans_and_rehearses():
+  text = """
+steadyhand: 0.1
+name: from tubes
+labware:
+  tubes: {type: alpaqua_12_tuberack_5mL_eppis}
+  plate: {type: Cor_96_wellplate_360ul_Fb}
+liquids:
+  sample: {in: tubes/A1, volume: 1 mL}
+steps:
+  - transfer: {from: tubes/A1, to: plate/A1, volume: 200 uL}
+"""
+  checked = check(loads(text))
+  assert checked.ok, checked.report()
+  planned = plan(checked)
+  assert planned.ok, planned.report()
+  result = asyncio.run(rehearse_plan(planned))
+  assert result.ok, result.report()
+  assert result.volumes["tubes_A1"] == pytest.approx(800.0)
+  assert result.volumes["plate_well_A1"] == pytest.approx(200.0)
+  compile(emit(planned), "emitted", "exec")

@@ -349,7 +349,7 @@ class _Reader:
 
   def read_labware(self, section: Any) -> None:
     import pylabrobot.resources as resources
-    from pylabrobot.resources import Plate
+    from pylabrobot.resources import ContainerRack, Plate
 
     if not isinstance(section, dict) or not section:
       self.fail("labware", "expected at least one piece of labware")
@@ -366,7 +366,7 @@ class _Reader:
             plate = maker(name=str(name))
         except Exception:
           plate = None
-      if not isinstance(plate, Plate):
+      if not isinstance(plate, (Plate, ContainerRack)):
         from .opentrons_robots import opentrons_installed, shipped_labware
 
         found = shipped_labware(str(body.get("type")))
@@ -375,25 +375,31 @@ class _Reader:
         elif "type" in body and opentrons_installed():
           self.fail(
             f"{where}.type",
-            f"{body.get('type')!r} is not a plate definition in PyLabRobot, nor a plate or reservoir Opentrons ships"
-            + _other_case(str(body.get("type"))),
+            f"{body.get('type')!r} is not a plate definition or a tube rack definition in PyLabRobot, "
+            "nor a plate or reservoir Opentrons ships" + _other_case(str(body.get("type"))),
           )
         elif "type" in body:
           self.fail(
             f"{where}.type",
-            f"{body.get('type')!r} is not a plate definition in PyLabRobot{_other_case(str(body.get('type')))}. "
+            f"{body.get('type')!r} is not a plate definition or a tube rack definition in PyLabRobot"
+            f"{_other_case(str(body.get('type')))}. "
             "Opentrons load names can be used "
             "once Opentrons' software is installed: pip install 'steadyhand[opentrons]'",
           )
         continue
-      wells = plate.get_all_items()
+      if isinstance(plate, ContainerRack):
+        wells = fill_rack(plate, str(body["type"]))
+        order = [plate.get_child_identifier(holder) for holder in plate.get_all_items()]
+      else:
+        wells = plate.get_all_items()
+        order = [w.get_identifier() for w in wells]
       self.labware[str(name)] = Labware(
         name=str(name),
         type=str(body["type"]),
         rows=plate.num_items_y,
         columns=plate.num_items_x,
         capacity=_capacity(wells[0]),
-        order=[w.get_identifier() for w in wells],
+        order=order,
       )
 
   def read_liquids(self, section: Any) -> Dict[str, Tuple[List[Well], float]]:
@@ -833,10 +839,43 @@ def _capacity(well: Any) -> float:
   return capacity(well)
 
 
+def fill_rack(rack: Any, definition: str = "") -> List[Any]:
+  """Give every empty holder of a tube rack a tube that fills it, and return the rack's tubes.
+
+  PyLabRobot's tube racks come with empty holders: the rack says where a tube stands, not what
+  it is. steadyhand treats each holder as a well, so it puts a straight-walled tube in every
+  empty holder, as wide as the holder and as deep as the holder or the rack leaves room for.
+  `definition` is kept as the tube's model, so a rack whose name states a volume, such as
+  `alpaqua_12_tuberack_5mL_eppis`, has its tubes capped at that volume by `capacity`.
+  """
+  from pylabrobot.resources import Tube
+
+  tubes = []
+  for holder in rack.get_all_items():
+    if holder.resource is None:
+      width, breadth = holder.get_size_x(), holder.get_size_y()
+      located = float(holder.location.z or 0.0) if holder.location is not None else 0.0
+      room = max(0.0, rack.get_size_z() - located)
+      depth = holder.get_size_z()
+      if depth <= EPS or (room > 0 and room < depth):
+        depth = room
+      tube = Tube(
+        name=f"{rack.name}_{rack.get_child_identifier(holder)}",
+        size_x=width,
+        size_y=breadth,
+        size_z=depth,
+        max_volume=round(width * breadth * depth, 3),
+        model=definition or None,
+      )
+      holder.assign_child_resource(tube)
+    tubes.append(holder.resource)
+  return tubes
+
+
 def _other_case(name: str) -> str:
   """A hint for a labware name that is right but for its capital letters, or nothing."""
   import pylabrobot.resources as resources
-  from pylabrobot.resources import Plate
+  from pylabrobot.resources import ContainerRack, Plate
 
   from .opentrons_robots import shipped_labware
 
@@ -846,7 +885,7 @@ def _other_case(name: str) -> str:
       try:
         with warnings.catch_warnings():
           warnings.simplefilter("ignore")
-          if isinstance(getattr(resources, known)(name="probe"), Plate):
+          if isinstance(getattr(resources, known)(name="probe"), (Plate, ContainerRack)):
             same.append(known)
       except Exception:
         pass

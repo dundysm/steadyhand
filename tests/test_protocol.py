@@ -455,3 +455,27 @@ def test_emptying_a_range_passes_over_the_wells_that_hold_nothing():
   assert [m.volume for m in checked.moves] == [100.0] * 8 + [110.0] and not checked.volumes
   last = text.replace("from: cells/A1:H2, to: waste", "from: [cells/A2, cells/A1:H1], to: waste")  # the empty wells come last
   assert check(loads(last)).ok and check(loads(last)).empty_wells == 8
+
+
+TUBES = """
+steadyhand: 0.1
+name: from tubes
+labware:
+  tubes: {type: alpaqua_12_tuberack_5mL_eppis}
+  plate: {type: Cor_96_wellplate_360ul_Fb}
+liquids:
+  sample: {in: tubes/A1, volume: 1 mL}
+steps:
+  - transfer: {from: tubes/A1, to: plate/A1, volume: 200 uL}
+"""
+
+
+def test_a_tube_rack_is_accepted_and_its_tubes_are_wells():
+  protocol = loads(TUBES)
+  tubes = protocol.labware["tubes"]
+  assert (tubes.rows, tubes.columns) == (3, 4)
+  assert tubes.order == ["A1", "B1", "C1", "A2", "B2", "C2", "A3", "B3", "C3", "A4", "B4", "C4"]
+  assert tubes.capacity == pytest.approx(5000)  # the rack's own name says 5 mL
+  checked = check(protocol)
+  assert checked.ok, checked.report()
+  assert checked.volumes[Well("tubes", "A1")] == pytest.approx(800.0)

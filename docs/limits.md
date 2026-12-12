@@ -54,6 +54,12 @@
   MicroAmp 96-well base, and the plan says so. That is the only adapter the planner knows; four
   of PyLabRobot's plate definitions need it. Whether your plate really fits that base is yours
   to check.
+- **Tube racks.** A PyLabRobot tube rack can be named in a protocol file and its holders used as
+  wells. steadyhand puts a straight-walled tube in every empty holder, and its capacity is the
+  smaller of the holder's inside size and any volume in the rack's definition name. The tube's
+  inside shape is not known, so `draw_from: surface` is refused there, and the planner stands the
+  rack on the plate carrier, not on a tube carrier. Opentrons load names for tube racks are not
+  accepted yet.
 - **Liquid behaviour.** The liquid-level check assumes the tip stays at one height (no liquid
   following or level detection) and knows the liquid height only in flat-bottom wells. Nothing
   models dead volume, viscosity, droplets or carry-over. The planner pipettes 1 mm above the

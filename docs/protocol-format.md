@@ -31,7 +31,7 @@ This is a draft. Nothing here is frozen.
 | `notes` | no | A list of sentences: what was left out of the source text, or could not be written the way it has it |
 | `chose` | no | A list of sentences: what the source text left open and whoever wrote the file decided |
 | `robot` | no | The robot to plan for: `hamilton-starlet`, `opentrons-flex` or `opentrons-ot2`. Left out, the command line decides |
-| `labware` | yes | A name for each plate and its definition: a PyLabRobot name, e.g. `plate: {type: Cor_96_wellplate_360ul_Fb}`, or an Opentrons load name, e.g. `corning_96_wellplate_360ul_flat` |
+| `labware` | yes | A name for each piece of labware and its definition: a PyLabRobot name, e.g. `plate: {type: Cor_96_wellplate_360ul_Fb}` or `tubes: {type: alpaqua_12_tuberack_5mL_eppis}`, or an Opentrons load name for a plate or reservoir, e.g. `corning_96_wellplate_360ul_flat` |
 | `liquids` | no | Where each liquid starts and how much is in each well, e.g. `buffer: {in: reservoir/A1, volume: 20 mL}` |
 | `samples` | no | A CSV of per-sample values: `file`, `labware`, the `well` column, the `concentration` column and its `unit` |
 | `limits` | no | `min_volume`, the smallest volume a move may have. Default `1 uL` |
@@ -39,6 +39,12 @@ This is a draft. Nothing here is frozen.
 
 Wells are written `labware/well`. A range is `plate/A1:H1`, from its top-left well to its
 bottom-right well, read down each column and then across, as PyLabRobot does.
+
+A tube rack is named like a plate, and each holder in it is a well: `tubes/A1`. steadyhand puts
+a straight-walled tube in every empty holder, as wide as the holder and as deep as the rack
+leaves room for; a rack whose definition name states a volume, such as
+`alpaqua_12_tuberack_5mL_eppis`, has its tubes capped at that volume. The tubes are named in
+`liquids` and in steps exactly as wells are.
 
 Wherever wells are asked for, a list of wells and ranges will do, taken in the order written:
 `[plate_1/A1:D6, plate_2/A1:D2]`. That covers wells that are not one rectangle and wells on
@@ -125,7 +131,8 @@ labware and is not declared; the planner adds a reservoir for it.
 
 - Steps for other instruments: `seal`, `spin`, `incubate` at a temperature, `read`, `move`.
 - Labware chosen by requirement ("any 96-well plate that holds 200 uL") in place of an exact definition.
-- Tube racks and other labware that is not a plate.
+- Labware that is not a plate, a reservoir or a tube rack. Opentrons load names for tube racks
+  are not accepted yet; a tube rack has to be a PyLabRobot definition.
 - Dead volume, the liquid a well cannot give up.
 
 ## Open questions

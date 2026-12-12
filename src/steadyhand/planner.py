@@ -37,7 +37,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import yaml
 
-from .protocol import EPS, WASTE, Check, Move, Problem, Protocol, ProtocolError, Well, check
+from .protocol import EPS, WASTE, Check, Move, Problem, Protocol, ProtocolError, Well, check, fill_rack
 from .record import RecordingBackend
 from .replay import Rehearsal, rehearse
 
@@ -170,16 +170,23 @@ class _Geometry:
   def _load(self, definition: str) -> Tuple[Dict[str, Tuple[int, float]], float]:
     if definition not in self._cache:
       import pylabrobot.resources as resources
+      from pylabrobot.resources import ContainerRack
 
       with warnings.catch_warnings():
         warnings.simplefilter("ignore")
-        plate = getattr(resources, definition)(name="probe")
-      rows = plate.num_items_y
+        item = getattr(resources, definition)(name="probe")
+        if isinstance(item, ContainerRack):
+          containers = fill_rack(item, definition)
+          order = [item.get_child_identifier(holder) for holder in item.get_all_items()]
+        else:
+          containers = item.get_all_items()
+          order = [w.get_identifier() for w in containers]
+      rows = item.num_items_y
       wells = {
-        w.get_identifier(): (i // rows, w.get_absolute_location("c", "c", "b").y)
-        for i, w in enumerate(plate.get_all_items())
+        name: (i // rows, w.get_absolute_location("c", "c", "b").y)
+        for i, (name, w) in enumerate(zip(order, containers))
       }
-      self._cache[definition] = (wells, plate.get_all_items()[0].get_size_y())
+      self._cache[definition] = (wells, containers[0].get_size_y())
     return self._cache[definition]
 
   def column_and_y(self, definition: str, well: str) -> Tuple[int, float]:
@@ -192,7 +199,7 @@ class _Geometry:
 
       with warnings.catch_warnings():
         warnings.simplefilter("ignore")
-        well = getattr(resources, definition)(name="probe").get_all_items()[0]
+        well = _first_well(getattr(resources, definition)(name="probe"), definition)
       self._wells[definition] = (well.get_size_z(), min(well.get_size_x(), well.get_size_y()))
     return self._wells[definition]
 
@@ -204,7 +211,7 @@ class _Geometry:
 
       with warnings.catch_warnings():
         warnings.simplefilter("ignore")
-        well = getattr(resources, definition)(name="probe").get_all_items()[0]
+        well = _first_well(getattr(resources, definition)(name="probe"), definition)
         fits = 1
         for count in range(CHANNELS, 1, -1):
           try:
@@ -215,6 +222,23 @@ class _Geometry:
           break
       self._shared[definition] = fits
     return self._shared[definition]
+
+
+def _items(resource: Any, definition: str) -> List[Any]:
+  """The containers of a labware: the wells of a plate, the tubes of a tube rack."""
+  from pylabrobot.resources import ContainerRack
+
+  return fill_rack(resource, definition) if isinstance(resource, ContainerRack) else resource.get_all_items()
+
+
+def _first_well(resource: Any, definition: str) -> Any:
+  return _items(resource, definition)[0]
+
+
+def well_item(resource: Any, well: str) -> Any:
+  """The container a well names: a tube in a rack is held by a holder."""
+  item = resource.get_item(well)
+  return item.resource if getattr(item, "resource", None) is not None else item
 
 
 _REFUSALS: Dict[str, Optional[str]] = {}
@@ -1045,6 +1069,8 @@ def build_deck(planned: Plan):
           item = getattr(resources, planned.labware[name])(name=name)
           if getattr(item, "has_lid", lambda: False)():  # the plan assumes lids are off; it cannot move them
             item.unassign_child_resource(item.lid)
+          if isinstance(item, resources.ContainerRack):  # every holder of a tube rack gets a tube
+            fill_rack(item, planned.labware[name])
           _real_shape(item, planned.labware[name])
           if name.startswith(ON_MAGNET):
             adapter = getattr(resources, MAGNET_ADAPTER)(name=f"{name}_adapter")
@@ -1058,7 +1084,7 @@ def build_deck(planned: Plan):
       deck.assign_child_resource(carrier, rails=placement.rails)
   for wells, volume in planned.protocol.liquids.values():
     for well in wells:
-      deck.get_resource(well.labware).get_item(well.well).tracker.set_liquids([(None, volume)])
+      well_item(deck.get_resource(well.labware), well.well).tracker.set_liquids([(None, volume)])
   return deck
 
 
@@ -1087,7 +1113,7 @@ def _follow_surface(planned: Plan, protocol) -> Tuple[List[Command], List[Proble
     if command.kind == "aspirate" and command.surface:
       heights = []
       for well in command.wells:
-        container = deck.get_resource(command.resource).get_item(well)
+        container = well_item(deck.get_resource(command.resource), well)
         if not liquid_height_is_known(container):
           if (command.step, command.resource) not in refused:
             refused.add((command.step, command.resource))
@@ -1149,7 +1175,7 @@ async def _send(command: Command, handler, deck, height: float) -> None:
     await handler.discard_tips(use_channels=channels)
     return
   resource = deck.get_resource(command.resource)
-  items = [resource.get_item(well) for well in command.wells]
+  items = [well_item(resource, well) for well in command.wells]
   if command.kind == "pick_up":
     await handler.pick_up_tips(items, use_channels=channels)
   elif command.kind == "aspirate":
@@ -1297,7 +1323,9 @@ def emit(planned: Plan, *, source: str = "") -> str:
     "",
     "",
     "def wells(deck, resource, names):",
-    "  return [deck.get_resource(resource).get_item(name) for name in names.split()]",
+    "  # A tube in a rack is held by a holder; a well of a plate is itself.",
+    "  items = [deck.get_resource(resource).get_item(name) for name in names.split()]",
+    "  return [item.resource if getattr(item, 'resource', None) is not None else item for item in items]",
     "",
     "",
     "async def protocol(lh):",
