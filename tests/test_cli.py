@@ -1,8 +1,11 @@
 """What the commands print, and how."""
 
+from __future__ import annotations
+
 import json
 import sys
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -30,13 +33,15 @@ steps:
 """
 
 
-def check_json(capsys, *args):
+def check_json(capsys: pytest.CaptureFixture[str], *args: str | Path) -> tuple[int, dict[str, Any]]:
   code = main(["check", *map(str, args), "--json"])
   out = capsys.readouterr().out
   return code, json.loads(out)  # fails unless stdout holds the JSON and nothing else
 
 
-def test_check_json_prints_valid_json_and_exits_zero_for_a_passing_protocol(capsys):
+def test_check_json_prints_valid_json_and_exits_zero_for_a_passing_protocol(
+  capsys: pytest.CaptureFixture[str],
+) -> None:
   code, doc = check_json(capsys, EXAMPLES / "serial_dilution.yaml")
   assert code == 0
   assert doc["ok"] is True
@@ -51,7 +56,7 @@ def test_check_json_prints_valid_json_and_exits_zero_for_a_passing_protocol(caps
   assert "moves" not in doc
 
 
-def test_check_json_with_moves_lists_every_move_the_steps_expand_into(capsys):
+def test_check_json_with_moves_lists_every_move_the_steps_expand_into(capsys: pytest.CaptureFixture[str]) -> None:
   code, doc = check_json(capsys, EXAMPLES / "serial_dilution.yaml", "--moves")
   assert code == 0
   moves = doc["moves"]
@@ -63,7 +68,9 @@ def test_check_json_with_moves_lists_every_move_the_steps_expand_into(capsys):
   assert any(m["kind"] == "transfer" and m["destination"] == "waste" for m in moves)
 
 
-def test_check_json_keeps_what_tells_waits_pauses_and_magnet_steps_apart(tmp_path, capsys):
+def test_check_json_keeps_what_tells_waits_pauses_and_magnet_steps_apart(
+  tmp_path: Path, capsys: pytest.CaptureFixture[str],
+) -> None:
   path = tmp_path / "steps.yaml"
   path.write_text(STEPS)
   code, doc = check_json(capsys, path, "--moves")
@@ -81,14 +88,19 @@ def test_check_json_keeps_what_tells_waits_pauses_and_magnet_steps_apart(tmp_pat
   assert emptied["volume_ul"] == pytest.approx(100.0)  # `volume: all` as it was resolved, not -1
 
 
-def test_check_json_lists_a_declared_liquid_that_is_never_drawn_from(tmp_path, capsys):
+def test_check_json_lists_a_declared_liquid_that_is_never_drawn_from(
+  tmp_path: Path, capsys: pytest.CaptureFixture[str],
+) -> None:
   path = tmp_path / "into.yaml"
   path.write_text(STEPS.replace("from: plate/A1, to: plate/A2", "from: reservoir/A1, to: plate/A1"))
-  _, doc = check_json(capsys, path)
+  code, doc = check_json(capsys, path)
+  assert code == 0
   assert doc["liquids"]["sample"] == {"used_ul": 0.0, "supplied_ul": 200.0}
 
 
-def test_check_json_prints_problems_and_exits_one_when_the_liquid_check_fails(tmp_path, capsys):
+def test_check_json_prints_problems_and_exits_one_when_the_liquid_check_fails(
+  tmp_path: Path, capsys: pytest.CaptureFixture[str],
+) -> None:
   path = tmp_path / "short.yaml"
   path.write_text(STEPS.replace("volume: 50 uL}", "volume: 250 uL}", 1))
   code, doc = check_json(capsys, path)
@@ -100,15 +112,37 @@ def test_check_json_prints_problems_and_exits_one_when_the_liquid_check_fails(tm
   assert doc["liquids"]["sample"]["supplied_ul"] == 200.0
 
 
+def test_check_json_reports_an_unresolved_volume_as_null(
+  tmp_path: Path, capsys: pytest.CaptureFixture[str],
+) -> None:
+  path = tmp_path / "empty.yaml"
+  path.write_text(STEPS.replace("from: plate/A2, to: waste", "from: plate/A3, to: waste"))
+  code, doc = check_json(capsys, path, "--moves")
+  assert code == 1
+  assert doc["problems"][0]["where"] == "steps[6]"
+  assert doc["moves"][-1]["volume_ul"] is None
+
+
 @pytest.mark.parametrize(
   "content",
-  [None, ":\n  [\n", STEPS.replace("volume: 50 uL}", "volume: 50 parsecs}", 1), "folder"],
-  ids=["missing", "not yaml", "bad field", "a folder"],
+  [
+    None,
+    ":\n  [\n",
+    "name: 2025-13-01",
+    STEPS.replace("volume: 50 uL}", "volume: 50 parsecs}", 1),
+    "folder",
+    b"\xff",
+  ],
+  ids=["missing", "not yaml", "invalid date", "bad field", "a folder", "not text"],
 )
-def test_check_json_prints_read_problems_in_the_same_shape_when_the_file_cannot_be_read(tmp_path, capsys, content):
+def test_check_json_prints_read_problems_in_the_same_shape_when_the_file_cannot_be_read(
+  tmp_path: Path, capsys: pytest.CaptureFixture[str], content: str | bytes | None,
+) -> None:
   path = tmp_path / "protocol.yaml"
   if content == "folder":
     path.mkdir()
+  elif isinstance(content, bytes):
+    path.write_bytes(content)
   elif content is not None:
     path.write_text(content)
   code, doc = check_json(capsys, path, "--moves")
@@ -118,7 +152,9 @@ def test_check_json_prints_read_problems_in_the_same_shape_when_the_file_cannot_
   assert all(set(p) == {"where", "message"} and all(isinstance(v, str) for v in p.values()) for p in doc["problems"])
 
 
-def test_check_json_is_not_painted_even_when_colour_is_forced(monkeypatch, capsys):
+def test_check_json_is_not_painted_even_when_colour_is_forced(
+  monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
   from steadyhand._colour import Painted
 
   monkeypatch.setenv("FORCE_COLOR", "1")
@@ -131,7 +167,7 @@ def test_check_json_is_not_painted_even_when_colour_is_forced(monkeypatch, capsy
     json.loads(out)
 
 
-def test_check_without_json_prints_the_text_report(capsys):
+def test_check_without_json_prints_the_text_report(capsys: pytest.CaptureFixture[str]) -> None:
   assert main(["check", str(EXAMPLES / "serial_dilution.yaml")]) == 0
   out = capsys.readouterr().out
   assert out.startswith("steadyhand check: PASS  Two-fold serial dilution across a 96-well plate\n")

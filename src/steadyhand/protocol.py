@@ -598,7 +598,7 @@ def loads(text: str, *, base: Optional[Path] = None, path: Optional[Path] = None
   reader = _Reader(base)
   try:
     raw = yaml.safe_load(text)
-  except yaml.YAMLError as error:
+  except (yaml.YAMLError, ValueError, OverflowError) as error:  # PyYAML also constructs dates and timestamps
     raise ProtocolError([Problem("file", f"not valid YAML: {error}")]) from error
 
   top = reader.keys(
