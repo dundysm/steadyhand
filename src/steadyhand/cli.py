@@ -105,7 +105,29 @@ def _load_checked(path: str):
   return check(protocol)
 
 
+def _check_json(path: str, moves: bool) -> int:
+  """`check --json`: one JSON document on stdout, also when the file cannot be read."""
+  from .protocol import Problem, ProtocolError, check, load
+
+  try:
+    protocol = load(path)
+  except FileNotFoundError:
+    problems = [Problem("file", f"cannot find {path}")]
+  except (OSError, UnicodeDecodeError) as error:  # a folder, no permission, not text
+    problems = [Problem("file", f"cannot read {path}: {error}")]
+  except ProtocolError as error:
+    problems = error.problems
+  else:
+    result = check(protocol)
+    print(json.dumps(result.to_dict(include_moves=moves), indent=2))
+    return 0 if result.ok else 1
+  print(json.dumps({"ok": False, "name": None, "problems": [p.to_dict() for p in problems]}, indent=2))
+  return 1
+
+
 def _check(args: argparse.Namespace) -> int:
+  if args.json:
+    return _check_json(args.file, args.moves)
   result = _load_checked(args.file)
   if result is None:
     return 1
@@ -415,6 +437,7 @@ def main(argv: Optional[List[str]] = None) -> int:
   check = commands.add_parser("check", help="read a protocol file and follow its liquid through every move")
   check.add_argument("file", help="a steadyhand protocol file (YAML)")
   check.add_argument("--moves", action="store_true", help="also list every move the steps expand into")
+  check.add_argument("--json", action="store_true", help="print the report as one JSON document instead of text")
   check.set_defaults(run=_check)
 
   plan = commands.add_parser("plan", help="check a protocol, then choose tips, channels and a deck layout")
@@ -466,9 +489,10 @@ def main(argv: Optional[List[str]] = None) -> int:
   faults.add_argument("--robot", choices=sorted(ROBOTS), help="the robot to plant the mistakes on; default: hamilton-starlet")
 
   args = parser.parse_args(argv)
-  from ._colour import install
+  if not getattr(args, "json", False):  # colour codes would corrupt JSON, even under FORCE_COLOR
+    from ._colour import install
 
-  install()
+    install()
   try:
     return args.run(args)
   finally:

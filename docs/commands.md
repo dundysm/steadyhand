@@ -5,7 +5,7 @@
 | Command | What it does |
 | --- | --- |
 | `steadyhand draft NOTES -o FILE` | Has a language model write the protocol file from plain text, and rehearses what it wrote. See [Drafting](drafting.md). |
-| `steadyhand check FILE` | Reads the file and follows the liquid through every move. Add `--moves` to list them. |
+| `steadyhand check FILE` | Reads the file and follows the liquid through every move. Add `--moves` to list them, or `--json` for output a script can read. |
 | `steadyhand plan FILE` | Also chooses tips, groups moves into 8-channel commands and lays out the deck. |
 | `steadyhand rehearse FILE` | Also replays the plan in the physics scene and, if nothing collides, writes the script. |
 | `steadyhand emit FILE -o script.py` | Writes the robot's program without rehearsing. |
@@ -26,6 +26,12 @@ is used when no robot is named; the others are under [Robots](robots.md).
   another liquid, carrying that with it. Liquids are told apart by the names they are declared
   under, so two samples under one name are not, and a tip carried down a dilution series is
   not counted.
+
+`check --json` prints the same report as one JSON document and nothing else: the verdict (`ok`),
+the move counts, what each declared liquid uses and was supplied with, and the problems, each
+with its place in the file (`where`) and its `message`. With `--moves` it adds every move. A file
+that cannot be read gives its problems in the same shape. The exit status is 0 on a pass and 1
+otherwise, as without the flag.
 
 ## What `plan` decides
 

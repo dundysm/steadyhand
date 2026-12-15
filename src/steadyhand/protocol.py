@@ -37,6 +37,9 @@ class Problem:
   def __str__(self) -> str:
     return f"{self.where}: {self.message}"
 
+  def to_dict(self) -> Dict[str, str]:
+    return {"where": self.where, "message": self.message}
+
 
 class ProtocolError(Exception):
   """The file cannot be read as a protocol. `problems` lists every reason found."""
@@ -180,6 +183,36 @@ class Move:
   plate: str = ""
   surface: bool = False  # a transfer drawn from just under the surface, not from the bottom of the well
   height: float = 0.0  # a transfer drawn this many mm above the floor of the well; 0 for the usual height
+
+  def to_dict(self) -> Dict[str, Any]:
+    document: Dict[str, Any] = {"step": self.step, "kind": self.kind}
+    if self.kind in ("transfer", "mix"):
+      # A `volume: all` move the check could not resolve still holds ALL: null, not a negative volume.
+      volume = None if self.volume == ALL else round(self.volume, 4)
+      document["tip"] = self.tip
+    if self.kind == "transfer":
+      document["source"] = None if self.source is None else str(self.source)
+      # Files write `to: waste`; str(WASTE) would be "waste/-".
+      document["destination"] = (
+        "waste" if self.destination == WASTE else None if self.destination is None else str(self.destination)
+      )
+      document["volume_ul"] = volume
+      if self.surface:
+        document["surface"] = True
+      if self.height:
+        document["height_mm"] = round(self.height, 4)
+    elif self.kind == "mix":
+      document["well"] = None if self.source is None else str(self.source)
+      document["volume_ul"] = volume
+      document["times"] = self.times
+    elif self.magnet:  # waits, pauses and magnet steps are all "wait" moves, told apart by these
+      document["magnet"] = self.magnet
+      document["plate"] = self.plate
+    elif self.text:
+      document["text"] = self.text
+    else:
+      document["seconds"] = self.seconds
+    return document
 
 
 _HEIGHT = re.compile(r"^\s*([0-9]+(?:\.[0-9]+)?)\s*mm\s*$")
@@ -807,6 +840,37 @@ class Check:
     lines.append(f"  problems: {len(self.problems)}")
     lines += [f"    - {p}" for p in self.problems]
     return "\n".join(lines)
+
+  def to_dict(self, *, include_moves: bool = False) -> Dict[str, Any]:
+    """What `report` says, for a script to read. Every declared liquid is listed, even one never drawn from."""
+    by_liquid: Dict[str, float] = {}
+    for well, volume in self.drawn.items():
+      name = self._liquid_of.get(well)
+      if name is not None:
+        by_liquid[name] = by_liquid.get(name, 0.0) + volume
+    document: Dict[str, Any] = {
+      "ok": self.ok,
+      "name": self.protocol.name,
+      "transfers": sum(1 for m in self.moves if m.kind == "transfer"),
+      "mixes": sum(1 for m in self.moves if m.kind == "mix"),
+      "tips": self.tips,
+      "wait_seconds": self.wait_seconds,
+      "magnet_steps": sum(1 for m in self.moves if m.magnet),
+      "magnet_plate": next((m.plate for m in self.moves if m.magnet), None),
+      "pauses": sum(1 for m in self.moves if m.text),
+      "liquids": {
+        name: {"used_ul": round(by_liquid.get(name, 0.0), 4), "supplied_ul": round(each * len(wells), 4)}
+        for name, (wells, each) in self.protocol.liquids.items()
+      },
+      "discarded_ul": round(self.wasted, 4),
+      "empty_wells": self.empty_wells,
+      "notes": list(self.protocol.notes),
+      "chose": list(self.protocol.chose),
+      "problems": [p.to_dict() for p in self.problems],
+    }
+    if include_moves:
+      document["moves"] = [m.to_dict() for m in self.moves]
+    return document
 
 
 def _magnet_order(moves: List[Move]) -> List[Problem]:
