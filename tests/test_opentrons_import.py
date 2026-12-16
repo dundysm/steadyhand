@@ -270,8 +270,24 @@ def test_moves_onto_a_module_onto_other_labware_off_the_deck_or_of_labware_off_t
   imported = oi.read(analysis(stored, move("spare", "3")))
   assert f"moveLabware of {PLATE}, which is not on the deck the replay built" in imported.stopped
 
-  imported = oi.read(analysis(move("plate", "3", None)))  # an older analysis that moves to a slot is followed
+  legacy_move = move("plate", "3")
+  legacy_move["result"] = {}  # an older analysis has only newLocation to go by
+  imported = oi.read(analysis(legacy_move))
   assert imported.ok and imported.labware["assay_plate"].slot == "3"
+
+
+def test_stacker_retrieve_and_store_stop_before_later_pipetting_instead_of_being_passed_over():
+  for kind in ("flexStacker/retrieve", "flexStacker/store"):
+    imported = oi.read(analysis(
+      at("pickUpTip", "tips", "A1", origin="top", z=0.0),
+      {"commandType": kind, "params": {"moduleId": "stacker"}, "result": {}},
+      at("aspirate", "trough", "A1", 50.0),
+    ))
+    assert not imported.ok
+    assert imported.stopped == f"command 6 is {kind}, which the replay does not follow yet"
+    assert imported.followed == 5
+    assert [a.kind for a in imported.acts] == ["pick_up"]
+    assert not any("flexStacker commands" in note for note in imported.notes)
 
 
 def test_a_saved_analysis_is_read_and_anything_else_is_refused(tmp_path):

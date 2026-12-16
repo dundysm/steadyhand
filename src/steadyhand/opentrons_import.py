@@ -488,6 +488,9 @@ def read(
     if kind in ("waitForDuration", "waitForResume", "delay", "pause"):
       passed["waits and pauses"] += 1
       continue
+    if kind in ("moveLid", "configureNozzleLayout", "flexStacker/retrieve", "flexStacker/store"):
+      stop(number, f"command {number} is {kind}, which the replay does not follow yet")
+      continue
     if "/" in kind:  # a module's command: heaterShaker/..., thermocycler/..., temperatureModule/...
       passed[f"{kind.split('/')[0]} commands"] += 1
       continue
@@ -509,9 +512,6 @@ def read(
       adapters[identity] = (item.load_name, to, "")
       for tip in state.values():
         tip["at"] = None  # whatever well a tip was over has gone
-      continue
-    if kind in ("moveLid", "configureNozzleLayout", "flexStacker/retrieve", "flexStacker/store"):
-      stop(number, f"command {number} is {kind}, which the replay does not follow yet")
       continue
     tool = pipettes.get(params.get("pipetteId", ""))
     if tool is None:
