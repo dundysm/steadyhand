@@ -60,6 +60,25 @@ class ImportFailed(RuntimeError):
   """The protocol could not be analysed, or the analysis could not be read."""
 
 
+@dataclass(frozen=True)
+class Support:
+  """A module or an adapter under an imported labware, in mm from the slot's front-left corner."""
+
+  label: str
+  x: float
+  y: float
+  z: float  # its bottom: the top of whatever is under it
+  size_x: float
+  size_y: float
+  size_z: float  # up to the bottom of what stands on it, so it never fills a well
+  category: str  # "module" or "adapter"
+
+
+# A support layer as the analysis loads it, bottom to top: ("module", model, None), ("adapter", load name, body),
+# or ("labware", load name, body) for labware that is itself drawn and so needs no solid of its own.
+Layer = Tuple[str, str, Optional[Dict[str, Any]]]
+
+
 @dataclass
 class Placed:
   name: str  # what the replay calls it
@@ -69,6 +88,9 @@ class Placed:
   on: str = ""  # what stands between it and the deck: a module, an adapter, or both
   tips: bool = False
   trash: bool = False  # an OT-2's fixed trash, loaded as labware by older API levels
+  offset: Tuple[float, float, float] = (0.0, 0.0, 0.0)  # mm from the slot's front-left corner to the labware's
+  supports: Tuple[Support, ...] = ()  # the modules and adapters under it, bottom to top
+  support_known: bool = True  # False when something under it has no height Opentrons gives, so it is at deck height
 
 
 @dataclass(frozen=True)
@@ -242,6 +264,100 @@ def _definition(uri: str, custom: Dict[str, Dict[str, Any]]) -> Optional[Dict[st
   return None
 
 
+def _module_definition(model: str) -> Optional[Dict[str, Any]]:
+  """The definition Opentrons ships for a module model, such as temperatureModuleV2."""
+  root = _definitions()
+  if root is None or not re.fullmatch(r"[A-Za-z0-9_.\-]+", model):
+    return None
+  file = root.parents[2] / "module" / "definitions" / "3" / f"{model}.json"
+  return json.loads(file.read_text()) if file.exists() else None
+
+
+def _labware_size(body: Dict[str, Any]) -> Optional[Tuple[float, float, float]]:
+  """A labware's outside size in mm, from a schema 2 or a schema 3 definition."""
+  if "dimensions" in body:
+    size = body["dimensions"]
+    return float(size["xDimension"]), float(size["yDimension"]), float(size["zDimension"])
+  if "extents" in body:
+    low, high = body["extents"]["total"]["backLeftBottom"], body["extents"]["total"]["frontRightTop"]
+    return tuple(abs(float(high[k]) - float(low[k])) for k in "xyz")  # type: ignore[return-value]
+  return None
+
+
+def _module_offset(defn: Dict[str, Any], profile: Profile, slot: str) -> Tuple[float, float, float]:
+  """Where a module puts the labware on it, from the slot's front-left corner.
+
+  The definition gives one offset, and a transform per deck slot on top of it: an OT-2 module
+  turned round in the right-hand column, or a Flex module sunk into its deck cutout.
+  """
+  given = defn["labwareOffset"]
+  point = [float(given["x"]), float(given["y"]), float(given["z"]), 1.0]
+  deck = "ot2_standard" if profile.robot_type == "OT-2" else "ot3_standard"
+  matrix = ((defn.get("slotTransforms") or {}).get(deck) or {}).get(slot, {}).get("labwareOffset")
+  if matrix:
+    point = [sum(float(row[i]) * point[i] for i in range(4)) for row in matrix]
+  return point[0], point[1], point[2]
+
+
+def _vector(given: Optional[Dict[str, Any]]) -> Tuple[float, float, float]:
+  given = given or {}
+  return float(given.get("x", 0.0)), float(given.get("y", 0.0)), float(given.get("z", 0.0))
+
+
+def _labware_overlap(child: Dict[str, Any], parent: str, parent_body: Dict[str, Any]) -> Tuple[float, float, float]:
+  """How far a labware sinks into the labware or adapter under it, as Opentrons' definitions say."""
+  offsets = child.get("stackingOffsetWithLabware") or child.get("legacyStackingOffsetWithLabware") or {}
+  if parent in offsets:
+    return _vector(offsets[parent])
+  if "providesStackingDefault" in ((parent_body.get("parameters") or {}).get("quirks") or []):
+    default = (parent_body.get("stackingOffsetWithLabware") or {}).get("default")
+    if default:
+      return _vector(default)
+  return _vector(offsets.get("default"))
+
+
+def _support_stack(
+  profile: Profile, slot: str, body: Dict[str, Any], chain: Sequence[Layer]
+) -> Tuple[Tuple[float, float, float], Tuple[Support, ...], bool]:
+  """Where a labware stands on its modules and adapters, the solids under it, and whether every height was known.
+
+  The same sums as Opentrons' own (`stackup_origin_to_labware_origin`), from the same definitions.
+  """
+  from .opentrons_scene import SLOT
+
+  x = y = z = 0.0
+  supports: List[Support] = []
+  for index, (kind, label, parent) in enumerate(chain):
+    above = (chain[index + 1][2] if index + 1 < len(chain) else body) or {}
+    if kind == "module":
+      defn = _module_definition(label)
+      if defn is None or "labwareOffset" not in defn:
+        return (0.0, 0.0, 0.0), (), False
+      mx, my, mz = _module_offset(defn, profile, slot)
+      overlap = (above.get("stackingOffsetWithModule") or {}).get(label)
+      if overlap is not None:
+        ox, oy, oz = _vector(overlap)
+      elif label == "thermocyclerModuleV1" and profile.robot_type == "OT-2":
+        ox, oy, oz = 0.0, 0.0, 10.7  # Opentrons' own figure for labware with no offset given on this thermocycler
+      else:
+        ox, oy, oz = 0.0, 0.0, 0.0
+      nx, ny, nz = x + mx - ox, y + my - oy, max(0.0, z + mz - oz)
+      if nz > z + 1e-6:  # capped at a slot, so a wide housing does not reach into the next slot
+        supports.append(Support(label, nx, ny, z, SLOT[0], SLOT[1], nz - z, "module"))
+    else:
+      size = _labware_size(parent) if parent is not None else None
+      if parent is None or size is None:
+        return (0.0, 0.0, 0.0), (), False
+      ox, oy, oz = _labware_overlap(above, label, parent)
+      nx, ny, nz = x + ox, y + oy, z + max(0.0, size[2] - oz)
+      if kind == "labware":  # drawn labware: it and what is under it already stand in the scene
+        supports.clear()
+      elif nz > z + 1e-6:
+        supports.append(Support(label, nx, ny, z, min(size[0], SLOT[0]), min(size[1], SLOT[1]), nz - z, "adapter"))
+    x, y, z = nx, ny, nz
+  return (x, y, z), tuple(supports), True
+
+
 def custom_definitions(files: Sequence[Path]) -> Dict[str, Dict[str, Any]]:
   """Custom labware definitions found in `files` (files or folders), by `namespace/load name/version`."""
   found: Dict[str, Dict[str, Any]] = {}
@@ -308,7 +424,9 @@ def read(
 
   by_id: Dict[str, Placed] = {}
   modules: Dict[str, Tuple[str, str]] = {}  # module id -> (model, slot)
-  adapters: Dict[str, Tuple[str, str, str]] = {}  # labware id of an adapter or of anything not built -> (what, slot, on)
+  # labware id -> (what, slot, on, the layers under it, its definition), for whatever else may stand on it
+  adapters: Dict[str, Tuple[str, str, str, Tuple[Layer, ...], Optional[Dict[str, Any]]]] = {}
+  drawn = set()  # labware ids the replay draws, so labware on them needs no solid for them
   pipettes: Dict[str, Tuple[str, str, int]] = {}  # pipette id -> (mount, name, channels)
   state: Dict[str, Dict[str, Any]] = {}  # pipette id -> what its tips hold and where they are
   passed = Counter()
@@ -319,20 +437,21 @@ def read(
     result.stopped = why
     result.followed = number - 1
 
-  def place(location: Any) -> Optional[Tuple[str, str]]:
-    """The deck slot a location comes down to, and what stands between it and the deck."""
+  def place(location: Any) -> Optional[Tuple[str, str, Tuple[Layer, ...]]]:
+    """The deck slot a location comes down to, what stands between it and the deck, and those layers."""
     if not isinstance(location, dict):
       return None
     if "slotName" in location:
-      return str(location["slotName"]), ""
+      return str(location["slotName"]), "", ()
     if "addressableAreaName" in location:
-      return str(location["addressableAreaName"]), ""
+      return str(location["addressableAreaName"]), "", ()
     if "moduleId" in location and location["moduleId"] in modules:
       model, slot = modules[location["moduleId"]]
-      return slot, model
+      return slot, model, (("module", model, None),)
     if "labwareId" in location and location["labwareId"] in adapters:
-      what, slot, on = adapters[location["labwareId"]]
-      return slot, f"{what} on {on}" if on else what
+      what, slot, on, under, body = adapters[location["labwareId"]]
+      layer = ("labware" if location["labwareId"] in drawn else "adapter", what, body)
+      return slot, f"{what} on {on}" if on else what, (*under, layer)
     return None
 
   def height(params: Dict[str, Any], item: Placed, well: str) -> float:
@@ -368,21 +487,21 @@ def read(
       found = place(params.get("location"))
       identity = made.get("labwareId", "")
       if found is None:  # off the deck, or somewhere this does not follow
-        adapters[identity] = (str(params.get("loadName", "labware")), "", "")
+        adapters[identity] = (str(params.get("loadName", "labware")), "", "", (), None)
         continue
-      slot, on = found
+      slot, on, chain = found
       uri = made.get("definitionUri") or f"{params.get('namespace')}/{params.get('loadName')}/{params.get('version')}"
       body = (made.get("definition") if isinstance(made.get("definition"), dict) else None) or _definition(uri, custom)
       load_name = str(params.get("loadName", ""))
       if body is None:
-        adapters[identity] = (load_name, slot, on)
+        adapters[identity] = (load_name, slot, on, chain, None)
         result.notes.append(
           f"{load_name} in slot {slot} is not labware Opentrons ships; pass its definition with --labware to rehearse it"
         )
         continue
       category = (body.get("metadata") or {}).get("displayCategory", "")
       if category in ("adapter", "lid") or "adapter" in (body.get("allowedRoles") or []):
-        adapters[identity] = (load_name, slot, on)
+        adapters[identity] = (load_name, slot, on, chain, body)
         continue
       label = _slug(str(params.get("displayName") or load_name))
       taken = {item.name for item in by_id.values()}
@@ -393,11 +512,14 @@ def read(
         label = f"{label}_{_slug(slot)}"
       while label in taken:
         label += "_"
+      offset, supports, known = _support_stack(profile, _slot(profile, slot), body, chain)
       by_id[identity] = Placed(
         label, load_name, slot, body, on,
         tips=bool(body["parameters"].get("isTiprack")), trash=category == "trash" or "trash" in load_name,
+        offset=offset, supports=supports, support_known=known,
       )  # fmt: skip
-      adapters[identity] = (load_name, slot, on)
+      adapters[identity] = (load_name, slot, on, chain, body)
+      drawn.add(identity)
       continue
     if kind == "loadLiquid":
       item = by_id.get(params.get("labwareId", ""))
@@ -527,10 +649,19 @@ def read(
     result.notes.append(
       "liquid sent into the trash is shown going to a waste reservoir that stands beside the deck in the replay"
     )
-  on_things = sorted({f"{item.name} on {item.on}" for item in result.labware.values() if item.on})
-  if on_things:
+  raised = sorted(
+    {f"{i.name} on {i.on} (+{i.offset[2]:.2f} mm)" for i in result.labware.values() if i.on and i.support_known}
+  )
+  if raised:
     result.notes.append(
-      "stands on a module or an adapter, which the replay draws at deck height and does not model: " + ", ".join(on_things)
+      "stands on a module or an adapter, drawn at the height Opentrons' definitions give (module actions are not "
+      "modelled): " + ", ".join(raised)
+    )
+  unknown = sorted({f"{i.name} on {i.on}" for i in result.labware.values() if i.on and not i.support_known})
+  if unknown:
+    result.notes.append(
+      "stands on a module or an adapter whose height is not known, so the replay draws it at deck height: "
+      + ", ".join(unknown)
     )
   if passed:
     result.notes.append("passed over, not rehearsed: " + ", ".join(f"{n} {what}" for what, n in sorted(passed.items())))
@@ -542,7 +673,7 @@ def read(
 
 def build_deck(imported: Imported):
   """The deck the analysis describes, as PyLabRobot resources."""
-  from pylabrobot.resources import Coordinate, Deck, Trash
+  from pylabrobot.resources import Coordinate, Deck, Resource, Trash
 
   from .opentrons_scene import _TRASH, DECK_THICKNESS, SLOT, labware_resource, slot_origin
 
@@ -560,8 +691,15 @@ def build_deck(imported: Imported):
     deck.assign_child_resource(Trash("trash", *trash_size), location=Coordinate(trash_x, trash_y, DECK_THICKNESS))
     for item in imported.labware.values():
       x, y = slot_origin(profile, _slot(profile, item.slot))
+      for index, support in enumerate(item.supports):  # named for the labware, so two on one model do not clash
+        solid = Resource(
+          f"{item.name}_support_{index}_{_slug(support.label)}", size_x=support.size_x, size_y=support.size_y,
+          size_z=support.size_z, category=support.category,
+        )  # fmt: skip
+        deck.assign_child_resource(solid, location=Coordinate(x + support.x, y + support.y, DECK_THICKNESS + support.z))
+      dx, dy, dz = item.offset
       deck.assign_child_resource(
-        labware_resource(item.load_name, item.name, item.body), location=Coordinate(x, y, DECK_THICKNESS)
+        labware_resource(item.load_name, item.name, item.body), location=Coordinate(x + dx, y + dy, DECK_THICKNESS + dz)
       )
     if any(a.labware == WASTE for a in imported.acts):
       deck.assign_child_resource(
@@ -712,7 +850,8 @@ def tallest(imported: Imported) -> float:
   from .opentrons_scene import _TRASH
 
   heights = [_TRASH[imported.profile.robot_type][1][2]]
-  heights += [float(item.body["dimensions"]["zDimension"]) for item in imported.labware.values()]
+  # Raised labware counts at its top, so travel clears a plate on a module.
+  heights += [item.offset[2] + float(item.body["dimensions"]["zDimension"]) for item in imported.labware.values()]
   return max(heights)
 
 
@@ -749,6 +888,6 @@ def load(path: Path, labware: Sequence[Path] = ()) -> Imported:
 
 
 __all__ = [
-  "Act", "ImportFailed", "Imported", "Placed", "analyse", "build_deck", "custom_definitions", "follow_liquid",
-  "load", "read", "record", "rehearse_imported",
+  "Act", "ImportFailed", "Imported", "Placed", "Support", "analyse", "build_deck", "custom_definitions",
+  "follow_liquid", "load", "read", "record", "rehearse_imported",
 ]

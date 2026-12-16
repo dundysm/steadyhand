@@ -64,7 +64,8 @@
 - **Opentrons protocols you already have.** [Rehearsing one](opentrons-import.md) follows its
   liquid and replays its pipetting. It stops, and says where, at the first command that moves
   labware, uses the 96-channel pipette or picks up part of a column of tips. Labware on a module
-  or an adapter is drawn at deck height, and module commands are passed over. It has been run on
+  or an adapter is drawn at the height Opentrons' definitions give, or at deck height and named
+  when they give none, and module commands are passed over. It has been run on
   steadyhand's own programs and on protocols written for its tests, not yet on a library of
   other people's.
 - **PyLabRobot 1.0.** steadyhand targets the 0.2 line, the current stable release.

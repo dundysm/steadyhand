@@ -83,6 +83,13 @@ A well the protocol does declare is held to what it declares.
   as needed. They go to Opentrons' analysis and to the replay.
 - **A saved analysis.** `steadyhand rehearse analysis.json` reads an analysis you already have,
   such as the output of `python -m opentrons.cli analyze --json-output`.
+- **Modules and adapters.** Labware on a temperature module, a heater-shaker, a thermocycler, a
+  magnetic module or block, or an adapter, an adapter on a module included, is drawn at the height
+  Opentrons' own definitions give: the module's labware offset for that robot and slot (a Flex
+  module stands sunk into its deck cutout), the adapter's height, and how far the labware sinks
+  into what is under it. The module or adapter stands under it as a solid box no wider than a
+  slot, so a tip that travels too low runs into it, and the liquid in a raised well is judged where the well is. Travel
+  clears the top of the tallest raised labware. The report gives each raised labware's height.
 - **OT-2 protocols.** Current Opentrons releases analyse Flex protocols only. Set
   `STEADYHAND_OT2_SIMULATE` as [docs/robots.md](robots.md) describes and OT-2 protocols are
   analysed by that release.
@@ -94,8 +101,10 @@ Said in the report, by name, every time:
 - **Moving labware, the 96-channel pipette and partial tip pick-up.** The replay follows the
   commands up to the first of these, says which command stopped it, and the run is not called
   clean.
-- **Modules.** Labware on a heater-shaker, a temperature module, a thermocycler or an adapter is
-  drawn at deck height. Module commands, waits and pauses are counted and passed over.
+- **Modules.** Module commands (heating, shaking, cycling, engaging a magnet), waits and pauses
+  are counted and passed over: a thermocycler's lid is not drawn, and a heater-shaker's latch is
+  not checked. Labware on a module or an adapter whose definition Opentrons does not ship, such
+  as a custom adapter not passed with `--labware`, is drawn at deck height and named in the report.
 - **Touch tip, liquid probing, flow rates and delays** are not modelled.
 - **Analysing a protocol runs its Python.** That is how Opentrons' analysis works, in the app
   too. Rehearse files you would be willing to import there.

@@ -170,6 +170,112 @@ def test_modules_waits_and_labware_the_protocol_calls_waste_are_reported_for_wha
   assert imported.ok and result.ok, (imported.report(), result.report())
 
 
+def module(identity, model, slot):
+  return {"commandType": "loadModule", "params": {"model": model, "location": {"slotName": slot}}, "result": {"moduleId": identity}}
+
+
+def on(identity, load_name, location, shown=None, uri=None):
+  version = newest(load_name) if uri is None else 1
+  return {
+    "commandType": "loadLabware",
+    "params": {"location": location, "loadName": load_name, "namespace": "opentrons", "version": version, "displayName": shown},
+    "result": {"labwareId": identity, "definitionUri": uri or f"opentrons/{load_name}/{version}"},
+  }
+
+
+def stands(robot, *commands):
+  doc = {"robotType": robot, "metadata": {"protocolName": "raised"}, "config": {"apiVersion": [2, 20]}, "errors": [], "commands": list(commands)}
+  imported = oi.read(doc)
+  return imported, oi.build_deck(imported)
+
+
+def test_labware_on_a_temperature_module_a_heater_shaker_and_an_adapter_is_drawn_at_the_height_opentrons_defines():
+  from steadyhand.opentrons_scene import DECK_THICKNESS
+
+  pcr, flat = "biorad_96_wellplate_200ul_pcr", "opentrons_universal_flat_adapter"
+  # (robot, what is loaded, mm the plate's bottom stands above the deck, the solids under it), as Opentrons'
+  # own engine places them: an OT-2 module stands on the deck, a Flex module is sunk into a cutout.
+  cases = [
+    ("OT-2 Standard", [module("m", "temperatureModuleV2", "3"), on("p", PLATE, {"moduleId": "m"})], 80.09, [80.09]),
+    ("OT-2 Standard", [module("m", "heaterShakerModuleV1", "3"), on("p", PLATE, {"moduleId": "m"})], 68.275, [68.275]),
+    ("OT-2 Standard", [module("m", "magneticModuleV2", "1"), on("p", pcr, {"moduleId": "m"})], 82.25, [82.25]),
+    ("OT-3 Standard", [module("m", "heaterShakerModuleV1", "D1"), on("a", flat, {"moduleId": "m"}), on("p", PLATE, {"labwareId": "a"})], 20.73, [18.95, 1.78]),
+    ("OT-3 Standard", [module("m", "temperatureModuleV2", "C1"), on("a", "opentrons_96_well_aluminum_block", {"moduleId": "m"}), on("p", pcr, {"labwareId": "a"})], 11.75, [9.0, 2.75]),
+    ("OT-3 Standard", [module("m", "magneticBlockV1", "D2"), on("p", pcr, {"moduleId": "m"})], 34.13, [34.13]),
+    ("OT-3 Standard", [module("m", "thermocyclerModuleV2", "B1"), on("p", pcr, {"moduleId": "m"})], 0.21, [0.21]),
+    ("OT-3 Standard", [on("a", "opentrons_96_pcr_adapter", {"slotName": "C2"}), on("p", pcr, {"labwareId": "a"})], 3.69, [3.69]),
+  ]  # fmt: skip
+  for robot, commands, raised, solids in cases:
+    imported, deck = stands(robot, *commands)
+    (item,) = imported.labware.values()
+    assert item.support_known and item.offset[2] == pytest.approx(raised), (robot, item.on)
+    assert deck.get_resource(item.name).location.z == pytest.approx(DECK_THICKNESS + raised)
+    assert [s.size_z for s in item.supports] == pytest.approx(solids)
+    for support in item.supports:  # each solid stands on the one under it and stops at the labware
+      solid = next(r for r in deck.children if r.name.startswith(f"{item.name}_support_") and r.name.endswith(oi._slug(support.label)))
+      assert solid.location.z == pytest.approx(DECK_THICKNESS + support.z) and solid.get_size_x() <= 127.76
+    assert f"{item.name} on {item.on} (+{raised:.2f} mm)" in "\n".join(imported.notes)
+
+  # The OT-2 turns a module round in its right-hand column, so the plate shifts the other way in x.
+  imported, _ = stands("OT-2 Standard", module("m", "temperatureModuleV2", "3"), on("p", PLATE, {"moduleId": "m"}))
+  assert next(iter(imported.labware.values())).offset == pytest.approx((1.15, -0.15, 80.09))
+
+  # Two plates on two modules of the same model each get solids of their own.
+  imported, deck = stands(
+    "OT-2 Standard", module("t1", "temperatureModuleV2", "3"), module("t2", "temperatureModuleV2", "6"),
+    on("p1", PLATE, {"moduleId": "t1"}, "cold one"), on("p2", PLATE, {"moduleId": "t2"}, "cold two"),
+  )  # fmt: skip
+  assert {r.name for r in deck.children if r.category == "module"} == {"cold_one_support_0_temperaturemodulev2", "cold_two_support_0_temperaturemodulev2"}
+
+
+def test_the_liquid_height_check_and_travel_use_the_raised_position():
+  from steadyhand.opentrons_scene import CLEARANCE
+
+  def run(z, **options):
+    doc = analysis(
+      module("temp", "temperatureModuleV2", "3"), on("cold", PLATE, {"moduleId": "temp"}, "cold plate"),
+      liquid("cold", {"A1": 50.0}),  # about 1.4 mm deep
+      at("pickUpTip", "tips", "A1", origin="top", z=0.0),
+      at("aspirate", "cold", "A1", 20.0, z=z), at("dispense", "plate", "A1", 20.0),
+      here("dropTipInPlace"),
+    )  # fmt: skip
+    imported = oi.read(doc)
+    return imported, asyncio.run(oi.rehearse_imported(imported, **options))
+
+  imported, result = run(0.5)
+  assert imported.ok and result.ok, (imported.report(), result.report())
+  well = imported.labware["cold_plate"].body["wells"]["A1"]
+  draw = next(s for s in result.steps if s.kind == "aspirate")
+  assert draw.tip_end[2] == pytest.approx(80.09 + float(well["z"]) + 0.5, abs=0.05)  # the deck's surface is z = 0
+  # Travel clears the raised plate's top, not the height it would have on the deck.
+  top = 80.09 + float(imported.labware["cold_plate"].body["dimensions"]["zDimension"])
+  assert oi.tallest(imported) == pytest.approx(top) and result.traverse_z == pytest.approx(top + CLEARANCE)
+
+  imported, result = run(5.0)  # above the liquid of the raised well
+  assert not result.ok and any(i.kind == "air" and i.resource == "cold_plate_well_A1" for i in result.liquid_failures)
+
+  # Travel below the raised plate runs into it or the module under it: the scene has them where they are.
+  _, result = run(0.5, traverse_z=50.0)
+  assert any(c.resource.startswith("cold_plate") for c in result.collisions), result.report()
+
+
+def test_labware_on_a_module_or_an_adapter_whose_height_is_not_known_stays_at_deck_height_and_is_said_by_name():
+  from steadyhand.opentrons_scene import DECK_THICKNESS
+
+  imported, deck = stands(
+    "OT-3 Standard", module("m", "unknownModuleV9", "D1"), on("p", PLATE, {"moduleId": "m"}, "mystery plate"),
+    on("a", "my_adapter", {"slotName": "C2"}, uri="custom/my_adapter/1"), on("q", PLATE, {"labwareId": "a"}, "custom plate"),
+  )  # fmt: skip
+  notes = "\n".join(imported.notes)
+  for name, under in (("mystery_plate", "unknownModuleV9"), ("custom_plate", "my_adapter")):
+    item = imported.labware[name]
+    assert not item.support_known and item.offset == (0.0, 0.0, 0.0) and not item.supports
+    assert deck.get_resource(name).location.z == pytest.approx(DECK_THICKNESS)
+    assert f"{name} on {under}" in notes
+  assert "whose height is not known, so the replay draws it at deck height" in notes
+  assert not any(r.category in ("module", "adapter") for r in deck.children)
+
+
 def test_a_saved_analysis_is_read_and_anything_else_is_refused(tmp_path):
   saved = tmp_path / "analysis.json"
   saved.write_text(json.dumps(analysis(at("pickUpTip", "tips", "A1", origin="top", z=0.0), here("dropTipInPlace"))))
@@ -247,3 +353,37 @@ def run(protocol: protocol_api.ProtocolContext):
   assert "problems: 3" in said and "which holds 0.0 uL then" in said and "to 400.0 uL" in said and "no less than 20 uL" in said
   report = json.loads((tmp_path / "out" / "report.json").read_text())
   assert report["import"]["assumed"] and not report["import"]["ok"]
+
+
+@needs_analysis
+def test_a_real_flex_protocol_with_modules_and_adapters_rehearses_at_their_real_heights(tmp_path):
+  from steadyhand.opentrons_scene import DECK_THICKNESS
+
+  script = tmp_path / "raised.py"
+  script.write_text('''from opentrons import protocol_api
+
+metadata = {"protocolName": "raised"}
+requirements = {"robotType": "Flex", "apiLevel": "2.20"}
+
+
+def run(protocol: protocol_api.ProtocolContext):
+    tips = protocol.load_labware("opentrons_flex_96_tiprack_200ul", "A2")
+    protocol.load_trash_bin("A3")
+    shaker = protocol.load_module("heaterShakerModuleV1", "D1")
+    source = shaker.load_adapter("opentrons_universal_flat_adapter").load_labware("corning_96_wellplate_360ul_flat", "source")
+    cold = protocol.load_module("temperature module gen2", "C1")
+    chilled = cold.load_adapter("opentrons_96_well_aluminum_block").load_labware("biorad_96_wellplate_200ul_pcr", "chilled")
+    held = protocol.load_adapter("opentrons_96_pcr_adapter", "C2").load_labware("biorad_96_wellplate_200ul_pcr", "held")
+    pipette = protocol.load_instrument("flex_1channel_1000", "left", tip_racks=[tips])
+    source["A1"].load_liquid(protocol.define_liquid("buffer", "", "#4477aa"), 300)
+    shaker.close_labware_latch()
+    pipette.transfer(50, source["A1"], [chilled["A1"], held["A1"]], new_tip="once")
+''')
+  imported = oi.load(script)
+  result = asyncio.run(oi.rehearse_imported(imported))
+  assert imported.ok and result.ok and not result.collisions, (imported.report(), result.report())
+  deck = oi.build_deck(imported)
+  for name, raised in (("source", 20.73), ("chilled", 11.75), ("held", 3.69)):
+    assert imported.labware[name].support_known
+    assert deck.get_resource(name).location.z == pytest.approx(DECK_THICKNESS + raised, abs=1e-3), name
+  assert abs(result.volumes["held_well_A1"] - 50.0) < 1e-6 and abs(result.volumes["chilled_well_A1"] - 50.0) < 1e-6
