@@ -1,0 +1,56 @@
+# Plans and rehearses as it stands on the Hamilton STARlet, where a person carries `beads` onto a
+# magnet adapter and back. Opentrons' magnets take none of the plates PyLabRobot also has, so for an
+# Opentrons Flex or OT-2 change the type of `beads` to `biorad_96_wellplate_200ul_pcr` or
+# `nest_96_wellplate_2ml_deep` and plan with `--robot opentrons-flex` or `--robot opentrons-ot2`.
+steadyhand: 0.1
+name: SPRI magnetic bead cleanup, 24 samples
+description: >
+  AMPure XP / SPRI cleanup of 24 samples in columns 1 to 3: bind on beads, pull the beads to the
+  magnet, remove the supernatant to waste, wash twice with 80% ethanol on the magnet, air-dry,
+  elute off the magnet, and transfer the clear eluate to a fresh plate.
+labware:
+  beads:    {type: Cor_96_wellplate_360ul_Fb}
+  eluate:   {type: Cor_96_wellplate_360ul_Fb}
+  reagents: {type: nest_12_troughplate_15000uL_Vb}
+liquids:
+  sample:         {in: beads/A1:H3, volume: 50 uL}
+  spri_beads:     {in: reagents/A1, volume: 5 mL}
+  ethanol:        {in: reagents/A2, volume: 12 mL}
+  elution_buffer: {in: reagents/A3, volume: 5 mL}
+steps:
+  # Bind: 1.8x beads to 50 uL of sample, a fresh tip for each well, then stand off the magnet.
+  - transfer:
+      from: reagents/A1
+      to: beads/A1:H3
+      volume: 90 uL
+      mix_after: {times: 5, volume: 80 uL}
+  - wait: {duration: 5 min}
+
+  # Pull the beads to the magnet and take the supernatant off them, from just under the surface.
+  - magnet: {plate: beads, state: on}
+  - wait: {duration: 3 min}
+  - transfer: {from: beads/A1:H3, to: waste, volume: all, draw_from: surface}
+
+  # Two ethanol washes on the magnet. The wells are empty, so one set of tips carries the ethanol.
+  - transfer: {from: reagents/A2, to: beads/A1:H3, volume: 200 uL, tips: reuse}
+  - wait: {duration: 30 s}
+  - transfer: {from: beads/A1:H3, to: waste, volume: all, draw_from: surface}
+  - transfer: {from: reagents/A2, to: beads/A1:H3, volume: 200 uL, tips: reuse}
+  - wait: {duration: 30 s}
+  - transfer: {from: beads/A1:H3, to: waste, volume: all, draw_from: surface}
+  - wait: {duration: 3 min}  # air-dry
+
+  # Off the magnet: take the beads up in elution buffer.
+  - magnet: {plate: beads, state: off}
+  - transfer:
+      from: reagents/A3
+      to: beads/A1:H3
+      volume: 100 uL
+      mix_after: {times: 5, volume: 50 uL}
+  - wait: {duration: 2 min}
+
+  # Back on the magnet: move the clear eluate to a fresh plate and leave 40 uL over the beads.
+  - magnet: {plate: beads, state: on}
+  - wait: {duration: 2 min}
+  - transfer: {from: beads/A1:H3, to: eluate/A1:H3, volume: 60 uL, draw_from: 0.5 mm}
+  - magnet: {plate: beads, state: off}

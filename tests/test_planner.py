@@ -196,6 +196,27 @@ def test_pcr_setup_example_rehearses_and_keeps_tips_on_idle_channels():
     assert result.volumes[f"{well.labware}_well_{well.well}"] == pytest.approx(volume, abs=1e-3)
 
 
+def test_bead_cleanup_example_plans_its_magnet_moves_and_rehearses_on_the_starlet():
+  checked, planned = plan_file(EXAMPLES / "bead_cleanup.yaml")
+  assert checked.ok, checked.report()
+  assert planned.ok, planned.report()
+  assert planned.magnet == "beads"
+  # On, off to take up the beads, on again for the eluate, off at the end.
+  assert [c.volumes[0] for c in planned.commands if c.kind == "magnet"] == [1.0, 0.0, 1.0, 0.0]
+  assert "4 moves in all" in planned.report()
+  eluate = {w: v for w, v in checked.volumes.items() if w.labware == "eluate"}
+  assert len(eluate) == 24 and all(v == pytest.approx(60.0) for v in eluate.values())
+  result = asyncio.run(rehearse_plan(planned))
+  assert result.ok, result.report()
+  assert not result.not_rehearsed
+  for well, volume in eluate.items():
+    assert result.volumes[f"{well.labware}_well_{well.well}"] == pytest.approx(volume, abs=1e-3)
+  script = emit(planned)
+  compile(script, "emitted", "exec")
+  assert 'carry(lh, deck, "beads", "onmagnet_beads"' in script
+  assert "(bead_cleanup.yaml)" in (EXAMPLES / "README.md").read_text(encoding="utf-8")
+
+
 # ---------------------------------------------------------------- the editable plan file
 
 EDITED = """
