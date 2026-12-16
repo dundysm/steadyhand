@@ -337,7 +337,7 @@ def _support_stack(
       overlap = (above.get("stackingOffsetWithModule") or {}).get(label)
       if overlap is not None:
         ox, oy, oz = _vector(overlap)
-      elif label == "thermocyclerModuleV1" and profile.robot_type == "OT-2":
+      elif label in ("thermocyclerModuleV1", "thermocyclerModuleV2") and profile.robot_type == "OT-2":
         ox, oy, oz = 0.0, 0.0, 10.7  # Opentrons' own figure for labware with no offset given on this thermocycler
       else:
         ox, oy, oz = 0.0, 0.0, 0.0

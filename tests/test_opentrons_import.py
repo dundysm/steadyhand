@@ -228,6 +228,19 @@ def test_labware_on_a_temperature_module_a_heater_shaker_and_an_adapter_is_drawn
   assert {r.name for r in deck.children if r.category == "module"} == {"cold_one_support_0_temperaturemodulev2", "cold_two_support_0_temperaturemodulev2"}
 
 
+def test_both_ot2_thermocyclers_use_the_legacy_overlap_when_labware_gives_none():
+  for model, height in (("thermocyclerModuleV1", 97.8), ("thermocyclerModuleV2", 108.96)):
+    imported, deck = stands(
+      "OT-2 Standard", module("m", model, "7"),
+      on("p", PLATE, {"moduleId": "m"}, uri=f"opentrons/{PLATE}/1"),
+    )
+    (item,) = imported.labware.values()
+    assert not item.body.get("stackingOffsetWithModule")
+    assert item.offset[2] == pytest.approx(height - 10.7)
+    assert deck.get_resource(item.name).get_absolute_location().z == pytest.approx(height - 10.7)
+    assert item.supports[0].size_z == pytest.approx(height - 10.7)
+
+
 def test_the_liquid_height_check_and_travel_use_the_raised_position():
   from steadyhand.opentrons_scene import CLEARANCE
 
