@@ -284,6 +284,76 @@ def _wells_reached(body: Dict[str, Any], well: str, channels: int) -> Optional[T
   return tuple(reached) if len(reached) == 8 else None
 
 
+def _plain_slot(profile: Profile, name: str) -> Optional[str]:
+  """`name` as a bare deck slot of this robot (a Flex staging slot included), or None for anything else."""
+  if profile.robot_type == "OT-2":
+    return name if name in profile.slots else None
+  name = name.upper()
+  return name if re.fullmatch(r"[A-D][1-4]", name) else None
+
+
+def _sequence_slot(profile: Profile, sequence: Sequence[Any]) -> Tuple[Optional[str], str]:
+  """The bare deck slot a location sequence comes down to, or None and where it goes instead.
+
+  The whole sequence is read: a labware put on a magnetic block is on the addressable area
+  `magneticBlockV1C2` first and on the module after it, so the first entry alone would not say.
+  """
+  area = ""
+  for part in sequence:
+    if not isinstance(part, dict):
+      continue
+    kind = part.get("kind")
+    if kind == "notOnDeck":
+      return None, "into the waste chute" if part.get("logicalLocationName") == "wasteChuteLocation" else "off the deck"
+    if kind == "inStackerHopper":
+      return None, "into a Flex Stacker"
+    if kind == "onModule":
+      return None, "onto a module"
+    if kind == "onLabware":
+      return None, "onto other labware"
+    if not area and kind == "onAddressableArea":
+      area = str(part.get("addressableAreaName") or "")
+    elif not area and "slotName" in part:
+      area = str(part["slotName"])
+  slot = _plain_slot(profile, area) if area else None
+  if slot:
+    return slot, ""
+  return None, f"to {area!r}" if area else "to a place the replay does not know"
+
+
+def _move_destination(profile: Profile, params: Dict[str, Any], made: Dict[str, Any]) -> Tuple[Optional[str], str]:
+  """Where a moveLabware puts the labware, if a bare deck slot; else None and where it goes instead."""
+  sequence = made.get("eventualDestinationLocationSequence")
+  if isinstance(sequence, list) and sequence:
+    return _sequence_slot(profile, sequence)
+  new = params.get("newLocation")  # an older analysis, with no location sequences
+  if new == "offDeck":
+    return None, "off the deck"
+  if new == "wasteChuteLocation":
+    return None, "into the waste chute"
+  if isinstance(new, dict):
+    if "moduleId" in new:
+      return None, "onto a module"
+    if "labwareId" in new:
+      return None, "onto other labware"
+    if "slotName" in new or "addressableAreaName" in new:
+      raw = str(new.get("slotName") or new.get("addressableAreaName") or "")
+      slot = _plain_slot(profile, raw)
+      return (slot, "") if slot else (None, f"to {raw!r}")
+  return None, "to a place the replay does not know"
+
+
+def _origin_slot(made: Dict[str, Any]) -> str:
+  """Where a moveLabware took the labware from, as the analysis says, or "" when it does not."""
+  for part in made.get("originLocationSequence") or []:
+    if isinstance(part, dict):
+      if part.get("kind") == "onAddressableArea" and part.get("addressableAreaName"):
+        return str(part["addressableAreaName"])
+      if part.get("slotName"):
+        return str(part["slotName"])
+  return ""
+
+
 def read(
   doc: Dict[str, Any], analysed_by: str = "Opentrons' analysis", custom: Optional[Dict[str, Dict[str, Any]]] = None
 ) -> Imported:
@@ -312,6 +382,8 @@ def read(
   pipettes: Dict[str, Tuple[str, str, int]] = {}  # pipette id -> (mount, name, channels)
   state: Dict[str, Dict[str, Any]] = {}  # pipette id -> what its tips hold and where they are
   passed = Counter()
+  moved: List[Tuple[str, str, str, str, bool]] = []  # (labware, from, to, strategy, whether it was used before)
+  touched = set()  # labware the run has already taken tips from or moved liquid in
   air_draws = 0
   small: Counter = Counter()
 
@@ -419,7 +491,26 @@ def read(
     if "/" in kind:  # a module's command: heaterShaker/..., thermocycler/..., temperatureModule/...
       passed[f"{kind.split('/')[0]} commands"] += 1
       continue
-    if kind in ("moveLabware", "moveLid", "configureNozzleLayout", "flexStacker/retrieve", "flexStacker/store"):
+    if kind == "moveLabware":
+      identity = str(params.get("labwareId", ""))
+      item = by_id.get(identity)
+      if item is None:
+        what = adapters.get(identity, ("labware that was not loaded",))[0]
+        stop(number, f"command {number} is moveLabware of {what}, which is not on the deck the replay built")
+        continue
+      to, why = _move_destination(profile, params, made)
+      if to is None:
+        stop(number, f"command {number} is moveLabware ({why}), which the replay does not follow yet")
+        continue
+      start, strategy = _origin_slot(made) or item.slot, str(params.get("strategy") or "")
+      moved.append((item.name, start, to, strategy, item.name in touched))
+      # Its wells keep their liquid: what they hold is kept by the labware's name, not by its slot.
+      item.slot, item.on = to, ""
+      adapters[identity] = (item.load_name, to, "")
+      for tip in state.values():
+        tip["at"] = None  # whatever well a tip was over has gone
+      continue
+    if kind in ("moveLid", "configureNozzleLayout", "flexStacker/retrieve", "flexStacker/store"):
       stop(number, f"command {number} is {kind}, which the replay does not follow yet")
       continue
     tool = pipettes.get(params.get("pipetteId", ""))
@@ -450,6 +541,7 @@ def read(
       if found:
         item, well, reached = found
         result.acts.append(Act("pick_up", mount, item.name, reached, command=number))
+        touched.add(item.name)
         held.update(tip=True, liquid=0.0, air=0.0, at=None)
       continue
     if kind in ("dropTip", "dropTipInPlace"):
@@ -457,6 +549,7 @@ def read(
       if item is not None and item.tips:
         reached = _wells_reached(item.body, str(params.get("wellName", "")), channels)
         result.acts.append(Act("return", mount, item.name, reached or (), command=number))
+        touched.add(item.name)
       else:
         result.acts.append(Act("drop", mount, command=number))
       held.update(tip=False, liquid=0.0, air=0.0, at=None)
@@ -497,6 +590,7 @@ def read(
         small[(pipette, volume)] += 1
       held["liquid"] += volume
       result.acts.append(Act("aspirate", mount, at[0].name, at[1], volume, at[2], number))
+      touched.add(at[0].name)
       continue
     # a dispense or a blow-out: the air under the liquid leaves first
     if kind in ("blowout", "blowOut", "blowOutInPlace"):
@@ -512,6 +606,7 @@ def read(
       result.acts.append(Act("dispense", mount, WASTE, ("A1",) * channels, out, 0.0, number))
     else:
       result.acts.append(Act("dispense", mount, at[0].name, at[1], out, at[2], number))
+      touched.add(at[0].name)
 
   result.labware = {item.name: item for item in by_id.values() if not item.trash}
   if not result.stopped:
@@ -532,6 +627,18 @@ def read(
     result.notes.append(
       "stands on a module or an adapter, which the replay draws at deck height and does not model: " + ", ".join(on_things)
     )
+  if moved:
+    how = {"usingGripper": ", gripper", "manualMoveWithPause": ", manual"}
+    summary = ", ".join(f"{name} ({start} -> {to}{how.get(strategy, '')})" for name, start, to, strategy, _ in moved)
+    if any(used for *_, used in moved):
+      result.notes.append(
+        "moved labware (the move itself is not rehearsed; the physics scene draws each moved labware in its final "
+        f"slot, so earlier actions on it are replayed there): {summary}"
+      )
+    else:
+      result.notes.append(
+        f"moved labware before pipetting (the move itself is not rehearsed; drawn in its final slot): {summary}"
+      )
   if passed:
     result.notes.append("passed over, not rehearsed: " + ", ".join(f"{n} {what}" for what, n in sorted(passed.items())))
   return result
@@ -564,8 +671,11 @@ def build_deck(imported: Imported):
         labware_resource(item.load_name, item.name, item.body), location=Coordinate(x, y, DECK_THICKNESS)
       )
     if any(a.labware == WASTE for a in imported.acts):
+      # Beside the deck, and beside a Flex staging slot too when labware ends the run in one.
+      edges = [slot_origin(profile, _slot(profile, i.slot))[0] + SLOT[0] for i in imported.labware.values()]
+      edge = max([wide, *edges])
       deck.assign_child_resource(
-        labware_resource(WASTE_TYPE, WASTE), location=Coordinate(wide + 30.0, 0.0, DECK_THICKNESS)
+        labware_resource(WASTE_TYPE, WASTE), location=Coordinate(edge + 30.0, 0.0, DECK_THICKNESS)
       )
   return deck
 

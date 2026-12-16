@@ -65,6 +65,19 @@ def liquid(lab, volumes):
   return {"commandType": "loadLiquid", "params": {"liquidId": "l", "labwareId": lab, "volumeByWell": volumes}, "result": {}}
 
 
+def move(lab, to=None, sequence=None, strategy="manualMoveWithPause", start=None):
+  """A moveLabware as Opentrons 10.2.0 writes it: where it ends up is in the result's location sequence."""
+  made = {}
+  if sequence is None and isinstance(to, str) and to not in ("offDeck", "wasteChuteLocation"):
+    sequence = [{"kind": "onAddressableArea", "addressableAreaName": to}, {"kind": "onCutoutFixture", "cutoutId": "cutout", "possibleCutoutFixtureIds": []}]
+  if sequence is not None:
+    made["eventualDestinationLocationSequence"] = sequence
+  if start:
+    made["originLocationSequence"] = [{"kind": "onAddressableArea", "addressableAreaName": start}]
+  new = {"slotName": to} if isinstance(to, str) and to not in ("offDeck", "wasteChuteLocation") else to
+  return {"commandType": "moveLabware", "params": {"labwareId": lab, "newLocation": new, "strategy": strategy}, "result": made}
+
+
 def analysis(*commands, robot="OT-2 Standard"):
   deck = [labware("tips", TIPS, "4"), labware("plate", PLATE, "1", "assay plate"), labware("trough", TROUGH, "2", "reagents")]
   return {"robotType": robot, "metadata": {"protocolName": "by hand"}, "config": {"apiVersion": [2, 19]}, "errors": [], "commands": [*deck, pipette(), *commands]}
@@ -135,12 +148,12 @@ def test_eight_channels_reach_a_column_one_trough_well_or_every_other_row_of_a_3
 
 
 def test_what_the_replay_does_not_follow_stops_it_by_name_and_the_run_is_not_called_clean():
-  move = {"commandType": "moveLabware", "params": {"labwareId": "plate", "newLocation": {"slotName": "3"}, "strategy": "manualMoveWithPause"}, "result": {}}
+  off = move("plate", "offDeck", [{"kind": "notOnDeck", "logicalLocationName": "offDeck"}])
   imported, result = rehearsed(analysis(
     at("pickUpTip", "tips", "A1", origin="top", z=0.0), at("aspirate", "trough", "A1", 50.0), at("dispense", "plate", "A1", 50.0),
-    move, at("aspirate", "plate", "A1", 50.0), at("dispense", "plate", "A2", 50.0), here("dropTipInPlace"),
+    off, at("aspirate", "plate", "A1", 50.0), at("dispense", "plate", "A2", 50.0), here("dropTipInPlace"),
   ))  # fmt: skip
-  assert not imported.ok and "moveLabware, which the replay does not follow yet" in imported.stopped
+  assert not imported.ok and "moveLabware (off the deck), which the replay does not follow yet" in imported.stopped
   assert imported.followed == 7 and imported.commands == 11 and "followed 7 of 11 commands" in imported.report()
   assert [a.kind for a in imported.acts] == ["pick_up", "aspirate", "dispense"]  # what came before it is still rehearsed
   assert result.ok and len(result.steps) == 3
@@ -168,6 +181,97 @@ def test_modules_waits_and_labware_the_protocol_calls_waste_are_reported_for_wha
   notes = "\n".join(imported.notes)
   assert "cold_plate on temperatureModuleV2" in notes and "1 temperatureModule commands" in notes and "1 waits and pauses" in notes
   assert imported.ok and result.ok, (imported.report(), result.report())
+
+
+def test_moving_a_plate_between_slots_follows_the_rest_of_the_run_and_keeps_its_liquid():
+  from steadyhand.opentrons_scene import slot_origin
+
+  doc = analysis(
+    liquid("trough", {"A1": 5000.0}),
+    at("pickUpTip", "tips", "A1", origin="top", z=0.0),
+    at("aspirate", "trough", "A1", 80.0), at("dispense", "plate", "A1", 80.0),
+    move("plate", "3", start="1"),
+    at("aspirate", "plate", "A1", 50.0, z=0.5), at("dispense", "plate", "A2", 50.0),
+    here("dropTipInPlace"),
+  )  # fmt: skip
+  imported, result = rehearsed(doc)
+  assert imported.ok and result.ok, (imported.report(), result.report())
+  assert imported.followed == imported.commands and imported.labware["assay_plate"].slot == "3"
+  assert oi.build_deck(imported).get_resource("assay_plate").location.x == pytest.approx(slot_origin(ot.OT2, "3")[0])
+  assert result.volumes["assay_plate_well_A1"] == pytest.approx(30.0) and result.volumes["assay_plate_well_A2"] == pytest.approx(50.0)
+  assert not imported.assumed and not result.collisions
+  notes = "\n".join(imported.notes)
+  assert "assay_plate (1 -> 3, manual)" in notes and "draws each moved labware in its final slot" in notes
+
+
+def test_a_draw_from_a_moved_plate_is_checked_against_what_it_holds():
+  imported, result = rehearsed(analysis(
+    liquid("plate", {"A1": 50.0}),
+    at("pickUpTip", "tips", "A1", origin="top", z=0.0),
+    move("plate", "3"),
+    at("aspirate", "plate", "A1", 100.0, z=0.5), at("dispense", "trough", "A1", 100.0),
+    here("dropTipInPlace"),
+  ))  # fmt: skip
+  assert not imported.ok and "draws 100 uL from assay_plate/A1, which holds 50.0 uL then" in "\n".join(imported.problems)
+  assert not result.ok and any(i.resource == "assay_plate_well_A1" for i in result.liquid_failures)
+
+
+def test_moving_a_plate_before_pipetting_is_told_apart_from_a_move_in_the_middle_of_the_run():
+  doc = {"robotType": "OT-3 Standard", "metadata": {"protocolName": "staged"}, "config": {"apiVersion": [2, 20]}, "errors": [], "commands": [
+    labware("tips", TIPS, "C1"), labware("trough", TROUGH, "C2", "reagents"),
+    {**labware("plate", PLATE, "D4", "assay plate"), "params": {**labware("plate", PLATE, "D4", "assay plate")["params"], "location": {"addressableAreaName": "D4"}}},
+    pipette(),
+    liquid("trough", {"A1": 5000.0}),
+    move("plate", "B1", strategy="usingGripper", start="D4"),
+    at("pickUpTip", "tips", "A1", origin="top", z=0.0),
+    at("aspirate", "trough", "A1", 100.0), at("dispense", "plate", "A1", 100.0),
+    here("moveToAddressableArea", addressableAreaName="movableTrashA3"), here("dropTipInPlace"),
+  ]}  # fmt: skip
+  imported, result = rehearsed(doc)
+  assert imported.ok and result.ok, (imported.report(), result.report())
+  assert imported.labware["assay_plate"].slot == "B1"
+  assert any("moved labware before pipetting" in n and "assay_plate (D4 -> B1, gripper)" in n for n in imported.notes)
+
+
+def test_the_waste_reservoir_stands_clear_of_labware_moved_into_a_flex_staging_slot():
+  doc = {"robotType": "OT-3 Standard", "metadata": {}, "config": {"apiVersion": [2, 20]}, "errors": [], "commands": [
+    labware("tips", TIPS, "C1"), labware("trough", TROUGH, "C2", "reagents"), labware("plate", PLATE, "D1", "assay plate"), pipette(),
+    liquid("trough", {"A1": 5000.0}),
+    at("pickUpTip", "tips", "A1", origin="top", z=0.0),
+    at("aspirate", "trough", "A1", 100.0), at("dispense", "plate", "A1", 50.0),
+    here("moveToAddressableArea", addressableAreaName="movableTrashA3"), here("dispenseInPlace", 50.0), here("dropTipInPlace"),
+    move("plate", "D4", strategy="usingGripper"),
+  ]}  # fmt: skip
+  imported, result = rehearsed(doc)
+  assert imported.ok and result.ok and not result.collisions, (imported.report(), result.report())
+  deck = oi.build_deck(imported)
+  plate, waste = deck.get_resource("assay_plate"), deck.get_resource("waste")
+  assert waste.location.x > plate.location.x + plate.get_size_x()
+
+
+def test_moves_onto_a_module_onto_other_labware_off_the_deck_or_of_labware_off_the_deck_still_stop_by_name():
+  cutout = {"kind": "onCutoutFixture", "cutoutId": "cutout", "possibleCutoutFixtureIds": []}
+  refused = [
+    (move("plate", {"moduleId": "mb"}, [{"kind": "onAddressableArea", "addressableAreaName": "magneticBlockV1C2"}, {"kind": "onModule", "moduleId": "mb"}, cutout]), "(onto a module)"),
+    (move("plate", {"labwareId": "ad"}, [{"kind": "onLabware", "labwareId": "ad"}, {"kind": "onAddressableArea", "addressableAreaName": "B2"}, cutout]), "(onto other labware)"),
+    (move("plate", "offDeck", [{"kind": "notOnDeck", "logicalLocationName": "offDeck"}]), "(off the deck)"),
+    (move("plate", "wasteChuteLocation", [{"kind": "notOnDeck", "logicalLocationName": "wasteChuteLocation"}]), "(into the waste chute)"),
+    (move("plate", "D4", [{"kind": "inStackerHopper", "moduleId": "stacker"}]), "(into a Flex Stacker)"),
+    (move("plate", {"addressableAreaName": "fixedTrash"}, [{"kind": "onAddressableArea", "addressableAreaName": "fixedTrash"}]), "(to 'fixedTrash')"),
+    (move("plate", {"moduleId": "m"}, None), "(onto a module)"),  # an older analysis: only newLocation to go by
+    (move("plate", "offDeck", None), "(off the deck)"),
+  ]  # fmt: skip
+  for command, why in refused:
+    imported = oi.read(analysis(at("pickUpTip", "tips", "A1", origin="top", z=0.0), command, here("dropTipInPlace")))
+    assert not imported.ok and f"command 6 is moveLabware {why}, which the replay does not follow yet" == imported.stopped, why
+    assert imported.followed == 5 and imported.labware["assay_plate"].slot == "1"
+
+  stored = {"commandType": "loadLabware", "params": {"location": "offDeck", "loadName": PLATE, "namespace": "opentrons", "version": newest(PLATE)}, "result": {"labwareId": "spare", "definitionUri": f"opentrons/{PLATE}/{newest(PLATE)}"}}
+  imported = oi.read(analysis(stored, move("spare", "3")))
+  assert f"moveLabware of {PLATE}, which is not on the deck the replay built" in imported.stopped
+
+  imported = oi.read(analysis(move("plate", "3", None)))  # an older analysis that moves to a slot is followed
+  assert imported.ok and imported.labware["assay_plate"].slot == "3"
 
 
 def test_a_saved_analysis_is_read_and_anything_else_is_refused(tmp_path):
@@ -247,3 +351,60 @@ def run(protocol: protocol_api.ProtocolContext):
   assert "problems: 3" in said and "which holds 0.0 uL then" in said and "to 400.0 uL" in said and "no less than 20 uL" in said
   report = json.loads((tmp_path / "out" / "report.json").read_text())
   assert report["import"]["assumed"] and not report["import"]["ok"]
+
+
+@needs_analysis
+def test_a_real_flex_protocol_with_gripper_and_manual_moves_rehearses_to_the_end(tmp_path):
+  script = tmp_path / "moves.py"
+  script.write_text('''from opentrons import protocol_api
+
+metadata = {"protocolName": "moves"}
+requirements = {"robotType": "Flex", "apiLevel": "2.20"}
+
+
+def run(protocol: protocol_api.ProtocolContext):
+    tips = protocol.load_labware("opentrons_flex_96_tiprack_200ul", "C1")
+    trough = protocol.load_labware("nest_12_reservoir_15ml", "C2", "reagents")
+    plate_b = protocol.load_labware("corning_96_wellplate_360ul_flat", "D1", "assay plate")
+    plate_a = protocol.load_labware("corning_96_wellplate_360ul_flat", "D4", "staged plate")
+    protocol.load_trash_bin("A3")
+    protocol.load_waste_chute()
+    pipette = protocol.load_instrument("flex_1channel_1000", "left", tip_racks=[tips])
+    trough["A1"].load_liquid(protocol.define_liquid("buffer", "", "#4477aa"), 5000)
+    pipette.transfer(100, trough["A1"], plate_b["A1"])
+    protocol.move_labware(plate_b, "B1", use_gripper=True)
+    protocol.move_labware(plate_a, "D1", use_gripper=False)
+    pipette.transfer(60, plate_b["A1"], plate_a["A1"])
+''')
+  imported = oi.load(script)
+  result = asyncio.run(oi.rehearse_imported(imported))
+  assert imported.ok and result.ok and not result.collisions, (imported.report(), result.report())
+  assert imported.labware["assay_plate"].slot == "B1" and imported.labware["staged_plate"].slot == "D1"
+  assert result.volumes["assay_plate_well_A1"] == pytest.approx(40.0) and result.volumes["staged_plate_well_A1"] == pytest.approx(60.0)
+  assert any("assay_plate (D1 -> B1, gripper)" in n and "staged_plate (D4 -> D1, manual)" in n for n in imported.notes)
+
+
+@needs_analysis
+def test_a_real_flex_protocol_moving_a_plate_onto_a_module_stops_by_name(tmp_path):
+  script = tmp_path / "onto_block.py"
+  script.write_text('''from opentrons import protocol_api
+
+metadata = {"protocolName": "onto a block"}
+requirements = {"robotType": "Flex", "apiLevel": "2.20"}
+
+
+def run(protocol: protocol_api.ProtocolContext):
+    tips = protocol.load_labware("opentrons_flex_96_tiprack_200ul", "C1")
+    trough = protocol.load_labware("nest_12_reservoir_15ml", "B2", "reagents")
+    plate = protocol.load_labware("corning_96_wellplate_360ul_flat", "D1", "assay plate")
+    block = protocol.load_module("magneticBlockV1", "C2")
+    protocol.load_trash_bin("A3")
+    pipette = protocol.load_instrument("flex_1channel_1000", "left", tip_racks=[tips])
+    trough["A1"].load_liquid(protocol.define_liquid("buffer", "", "#4477aa"), 5000)
+    pipette.transfer(100, trough["A1"], plate["A1"])
+    protocol.move_labware(plate, block, use_gripper=True)
+    pipette.transfer(50, plate["A1"], trough["A2"])
+''')
+  imported = oi.load(script)
+  assert not imported.ok and "moveLabware (onto a module), which the replay does not follow yet" in imported.stopped
+  assert imported.labware["assay_plate"].slot == "D1"

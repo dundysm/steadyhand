@@ -79,6 +79,12 @@ A well the protocol does declare is held to what it declares.
   treated as waste too, so a draw that ends there is a removal and may empty a well.
 - **Eight channels** reach a column of an 8-row plate, every other row of a 384-well plate, or
   one trough well together.
+- **Moving labware.** A `moveLabware` from one deck slot to another, with the Flex gripper or by
+  hand, and from a Flex staging slot too, is followed to the end, and the labware keeps its
+  liquid: a later draw from it is checked against what it holds. The move itself is not
+  rehearsed. The scene is the deck as it stands at the end of the run, so a moved labware is
+  drawn in its last slot and actions on it before the move are replayed there; the report lists
+  every move.
 - **Custom labware.** Pass the definitions with `--labware`, a file or a folder, as many times
   as needed. They go to Opentrons' analysis and to the replay.
 - **A saved analysis.** `steadyhand rehearse analysis.json` reads an analysis you already have,
@@ -91,9 +97,10 @@ A well the protocol does declare is held to what it declares.
 
 Said in the report, by name, every time:
 
-- **Moving labware, the 96-channel pipette and partial tip pick-up.** The replay follows the
-  commands up to the first of these, says which command stopped it, and the run is not called
-  clean.
+- **Moving labware onto a module, onto other labware, off the deck or into the waste chute;
+  lids and the Flex Stacker; the 96-channel pipette and partial tip pick-up.** The replay
+  follows the commands up to the first of these, says which command stopped it and why, and
+  the run is not called clean.
 - **Modules.** Labware on a heater-shaker, a temperature module, a thermocycler or an adapter is
   drawn at deck height. Module commands, waits and pauses are counted and passed over.
 - **Touch tip, liquid probing, flow rates and delays** are not modelled.
