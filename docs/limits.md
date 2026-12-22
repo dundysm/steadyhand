@@ -63,7 +63,7 @@
   on any PyLabRobot deck.
 - **Opentrons protocols you already have.** [Rehearsing one](opentrons-import.md) follows its
   liquid and replays its pipetting. It stops, and says where, at the first command that moves
-  labware, uses the 96-channel pipette or picks up part of a column of tips. Labware on a module
+  labware or uses the 96-channel pipette. Labware on a module
   or an adapter is drawn at deck height, and module commands are passed over. Of
   other people's it has been run on the 833 in Opentrons' public library. Of 24 protocols with
   findings read against the source, 13 had a problem worth fixing, so read a finding before you
