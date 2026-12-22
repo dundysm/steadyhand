@@ -29,6 +29,7 @@ Vec3 = Tuple[float, float, float]
 
 
 CARRY = "carry"  # a step that is a plate changing places, not a channel moving
+REFRESH = "refresh"  # a step that is a person refilling a well or emptying it
 
 @dataclass(frozen=True)
 class Step:
@@ -40,7 +41,7 @@ class Step:
 
   index: int
   command: int  # steps recorded from the same PyLabRobot call share a command number
-  kind: str  # "pick_up_tip", "aspirate", "dispense", "drop_tip", "move_to", "carry" or "unsimulated:<name>"; a "carry"
+  kind: str  # "pick_up_tip", "aspirate", "dispense", "drop_tip", "move_to", "carry", "refresh" or "unsimulated:<name>"; a "carry"
   # is a plate taken from one place to another, its resource "<plate it stood as>><plate it stands as>"
   channel: int
   resource: str
@@ -49,6 +50,7 @@ class Step:
   fitting_depth: float = 0.0
   volume: Optional[float] = None
   liquid_height: Optional[float] = None
+  before: Optional[float] = None  # for a refresh, what the well held; `volume` is what it holds after
   off_centre: bool = False  # sent to one side of the well along x, as for a pellet of beads
 
   @property
@@ -65,7 +67,7 @@ class Step:
 
   @property
   def simulated(self) -> bool:
-    return self.kind != CARRY and not self.kind.startswith("unsimulated:")
+    return self.kind not in (CARRY, REFRESH) and not self.kind.startswith("unsimulated:")
 
   @property
   def carried(self) -> Optional[Tuple[str, str]]:
@@ -187,6 +189,11 @@ class RecordingBackend(LiquidHandlerChatterboxBackend):
     """Record that the plate standing as `before` now stands as `after`, with everything in it."""
     self._command += 1
     self._add(kind=CARRY, channel=-1, resource=f"{before}>{after}", reference=None)
+
+  def refresh(self, well: Resource, before: float, after: float) -> None:
+    """Record that a person changed what `well` holds, during a pause."""
+    self._command += 1
+    self._add(kind=REFRESH, channel=-1, resource=well.name, reference=None, before=before, volume=after)
 
   # Everything below is recorded so a report can say plainly that it was not rehearsed.
 

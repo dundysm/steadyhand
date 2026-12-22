@@ -28,7 +28,7 @@ from collections import Counter
 from dataclasses import dataclass, field, replace
 from functools import lru_cache
 from pathlib import Path
-from typing import Any, Dict, List, NamedTuple, Optional, Sequence, Tuple
+from typing import AbstractSet, Any, Dict, List, NamedTuple, Optional, Sequence, Set, Tuple
 
 from .opentrons_robots import FLEX, OT2, OT2_SIMULATOR, Profile, _definitions
 from .record import RecordingBackend, Step
@@ -105,6 +105,7 @@ class Spot(NamedTuple):
 class Act:
   kind: str  # "pick_up", "visit" (a tip sent into a well with nothing drawn), "aspirate", "dispense", "drop", "return",
   # "make_room" (tips are parked in a rack that was put on the deck empty), "refill" (a person puts a full rack where an emptied one stood)
+  # "fresh" (a person refills a well or empties a waste; once followed, `height` is the volume before and `volume` after)
   mount: str
   labware: str = ""
   wells: Tuple[str, ...] = ()
@@ -136,6 +137,7 @@ class Imported:
   errors: List[str] = field(default_factory=list)  # what Opentrons' analysis itself objected to
   stopped: str = ""  # why the commands were followed only part of the way, if so
   followed: int = 0  # how many commands were followed
+  discards: Set[Tuple[str, str]] = field(default_factory=set)  # wells used as waste that nothing names so
   final: Dict[Tuple[str, str], float] = field(default_factory=dict)  # what every well holds after the run
 
   @property
@@ -348,6 +350,7 @@ def read(
   used: Dict[str, Dict[str, int]] = {}  # tip rack -> the tips gone from it, and how many pauses there had been
   stops_for_a_person = 0
   refills: Counter = Counter()
+  fresh: Counter = Counter()
   parking = set()
 
   by_id: Dict[str, Placed] = {}
@@ -357,7 +360,6 @@ def read(
   state: Dict[str, Dict[str, Any]] = {}  # pipette id -> what its tips hold and where they are
   passed = Counter()
   air_draws = 0
-  small: Counter = Counter()
 
   def stop(number: int, why: str) -> None:
     result.stopped = why
@@ -469,6 +471,10 @@ def read(
     if kind in ("waitForDuration", "waitForResume", "delay", "pause"):
       passed["waits and pauses"] += 1
       stops_for_a_person += kind in ("waitForResume", "pause")
+      asked = str(params.get("message") or "")
+      for name, wells in _made_fresh(asked, by_id.values()):
+        result.acts.append(Act("fresh", "", name, wells, command=number))
+        fresh[name] += 1
       continue
     if kind in _STOPS or kind.startswith(_STOPS_UNDER):
       stop(number, f"command {number} is {kind}, which the replay does not follow yet")
@@ -578,8 +584,6 @@ def read(
         held["air"] += volume
         air_draws += 1
         continue
-      if 0.0 < volume < _least(pipette):
-        small[(pipette, volume)] += 1
       held["liquid"] += volume
       result.acts.append(Act("aspirate", mount, at.item.name, at.wells, volume, at.height, number, at.x, at.y, at.surface))
       continue
@@ -601,6 +605,21 @@ def read(
   result.labware = {item.name: item for item in by_id.values() if not item.trash}
   if not result.stopped:
     result.followed = len(commands)
+  # Only refills of wells the run takes from: a well it also delivers to holds something else by then.
+  given = {(a.labware, w) for a in result.acts if a.kind == "dispense" for w in a.wells}
+  kept = []
+  for act in result.acts:
+    if act.kind == "fresh" and not is_waste(act.labware):
+      act = replace(act, wells=tuple(w for w in act.wells if (act.labware, w) not in given))
+    if act.kind != "fresh" or act.wells:
+      kept.append(act)
+  result.acts = kept
+  result.discards = _discards(result.acts)
+  small, harmless = _too_small(result)
+  if harmless:
+    result.notes.append(
+      f"draws below what the pipette is specified for, thrown away or put straight back: {harmless}. No volume rests on them"
+    )
   for (pipette, volume), times in sorted(small.items()):
     result.problems.append(
       f"draws {volume:g} uL with the {pipette}, {times} time{'s' if times != 1 else ''}; that pipette is specified "
@@ -616,6 +635,16 @@ def read(
     result.notes.append(
       "tips were taken again from a rack already used, after a pause; the replay has a person put a full rack there: "
       + ", ".join(f"{name}{f' {n} times' if n > 1 else ''}" for name, n in sorted(refills.items()))
+    )
+  renewed = sorted({f"{a.labware}/{', '.join(a.wells)}" for a in result.acts if a.kind == "fresh"})
+  if renewed:
+    result.notes.append(
+      "a pause asks a person to refill or empty these, and the replay takes it as done: " + "; ".join(renewed)
+    )
+  if result.discards:
+    result.notes.append(
+      "wells taken to be waste, as liquid is only thrown into them from wells that are filled again: "
+      + ", ".join(sorted({f"{name}/{well}" for name, well in result.discards}))
     )
   if parking:
     result.notes.append(
@@ -682,14 +711,86 @@ def _slot(profile: Profile, slot: str) -> str:
   return slot if slot[0] in "ABCD" and slot[1] in "1234" else "A1"
 
 
-def _removals(acts: Sequence[Act]) -> List[bool]:
+def _made_fresh(message: str, placed) -> List[Tuple[str, Tuple[str, ...]]]:
+  """What a pause asks a person to refill or to empty, by labware name and wells. Only what the message names.
+
+  A waste is emptied when the message says so. A well is refilled when it is named, in labware of
+  24 wells or fewer that is in the slot the message names, if it names one.
+  """
+  said = message.lower()
+  if re.search(r"\btips?\b|tip ?rack|centrifuge|\bspin\b|vortex|\bseal\b", said):
+    return []
+  stands = [item for item in placed if not item.tips and not item.trash]
+  if re.search(r"\b(empty|discard|dump)\b", said) and "waste" in said:
+    return [(item.name, tuple(item.body["wells"])) for item in stands if is_waste(item.name)]
+  if not re.search(r"\b(refill|replenish|replace|replaced|top up)\b", said):
+    return []
+  wells, slots = re.findall(r"\b[A-H](?:[1-9]|1[0-2])\b", message), re.findall(r"\bslot ([A-D]?\d+)\b", message, re.I)
+  found = []
+  for item in stands:
+    named = tuple(w for w in dict.fromkeys(wells) if w in item.body["wells"])
+    if named and len(item.body["wells"]) <= 24 and not is_waste(item.name) and (not slots or item.slot in slots):
+      found.append((item.name, named))
+  return found
+
+
+def _discards(acts: Sequence[Act]) -> Set[Tuple[str, str]]:
+  """Wells a protocol uses as waste without calling them that.
+
+  Nothing is ever drawn from one, it is delivered to more than once, and most of what goes in comes
+  from wells that are filled again later, as when a supernatant or a wash is taken off. A well that
+  samples are pooled in is not one: what they came from is not filled again.
+  """
+  last_filled = {(a.labware, w): n for n, a in enumerate(acts) if a.kind == "dispense" for w in a.wells}
+  drawn = {(a.labware, w) for a in acts if a.kind == "aspirate" for w in a.wells}
+  holds: Dict[str, Tuple[str, Tuple[str, ...]]] = {}  # mount -> where its last draw was
+  from_filled: Dict[Tuple[str, str], List[bool]] = {}
+  for n, act in enumerate(acts):
+    if act.kind == "aspirate":
+      holds[act.mount] = (act.labware, act.wells)
+    elif act.kind == "dispense" and act.mount in holds:
+      name, wells = holds[act.mount]
+      for source, well in zip(wells, act.wells):
+        if (act.labware, well) not in drawn:
+          from_filled.setdefault((act.labware, well), []).append(last_filled.get((name, source), -1) > n)
+  return {
+    key for key, again in from_filled.items()
+    if len(again) > 1 and sum(again) * 2 > len(again) and not is_waste(key[0])
+  }  # fmt: skip
+
+
+def _too_small(imported: Imported) -> Tuple[Counter, int]:
+  """Draws below what the pipette is specified for, by pipette and volume, and how many more do not matter.
+
+  A draw that is thrown away, or put straight back where it came from, sets no volume.
+  """
+  small: Counter = Counter()
+  harmless = 0
+  following: Dict[str, Act] = {}
+  away = _removals(imported.acts, imported.discards)
+  for act, removal in zip(reversed(imported.acts), reversed(away)):
+    if act.kind == "aspirate":
+      pipette = imported.pipettes[act.mount][0]
+      if 0.0 < act.volume < _least(pipette) - 1e-6:
+        then = following.get(act.mount)
+        back = then is not None and then.kind == "dispense" and (then.labware, then.wells) == (act.labware, act.wells)
+        if removal or (back and abs(then.volume - act.volume) < 1e-6):
+          harmless += 1
+        else:
+          small[(pipette, act.volume)] += 1
+    if act.kind != "visit":
+      following[act.mount] = act
+  return small, harmless
+
+
+def _removals(acts: Sequence[Act], discards: AbstractSet[Tuple[str, str]] = frozenset()) -> List[bool]:
   """For every action, whether it is a draw whose liquid is thrown away: the next delivery is to waste."""
   goes: Dict[str, bool] = {}
   found = [False] * len(acts)
   for index in range(len(acts) - 1, -1, -1):
     act = acts[index]
     if act.kind == "dispense":
-      goes[act.mount] = is_waste(act.labware) or act.labware == WASTE
+      goes[act.mount] = is_waste(act.labware) or all((act.labware, well) in discards for well in act.wells)
     elif act.kind == "aspirate":
       found[index] = goes.get(act.mount, False)
   return found
@@ -714,7 +815,7 @@ def follow_liquid(imported: Imported, deck) -> None:
     """What stands `height` mm deep. In a tapered well of unknown shape that is an overestimate, and surely only more than nothing."""
     return 0.0 if surely and not shape_known(key) else liquid_volume(container(*key), max(height, 0.0))
 
-  removals = _removals(imported.acts)
+  removals = _removals(imported.acts, imported.discards)
 
   def needed(surely: bool) -> Dict[Tuple[str, str], float]:
     """What each well has to start with: at every draw, what has left it so far, and what must stand under the tip."""
@@ -722,6 +823,8 @@ def follow_liquid(imported: Imported, deck) -> None:
     need: Dict[Tuple[str, str], float] = {}
     filled = set()
     for act, removal in zip(imported.acts, removals):
+      if act.kind == "fresh":
+        net.update({(act.labware, well): 0.0 for well in act.wells})
       if act.kind not in ("aspirate", "dispense") or act.labware == WASTE:
         continue
       for well in act.wells:
@@ -754,6 +857,7 @@ def follow_liquid(imported: Imported, deck) -> None:
 
   held = {key: volume for key, volume in imported.assumed.items()}
   held.update(imported.declared)
+  first, surely_first = dict(held), dict(least)  # what a well a person refills holds again
   over, dry, full, filled = set(), set(), set(), set()
   for key, volume in sorted(least.items()):
     capacity = capacity_of(key)
@@ -763,6 +867,14 @@ def follow_liquid(imported: Imported, deck) -> None:
       imported.problems.append(f"{key[0]}/{key[1]} {what} {volume:,.1f} uL, and the well holds {capacity:,.0f} uL")
   resolved: List[Act] = []
   for act, removal in zip(imported.acts, removals):
+    if act.kind == "fresh":
+      for well in act.wells:
+        key = (act.labware, well)
+        if key in held:
+          now = first.get(key, 0.0)
+          resolved.append(replace(act, wells=(well,), volume=now, height=max(held[key], 0.0)))
+          held[key], least[key] = now, surely_first.get(key, 0.0)
+      continue
     if act.kind not in ("aspirate", "dispense", "visit") or act.labware == WASTE:
       resolved.append(act)
       continue
@@ -794,8 +906,10 @@ def follow_liquid(imported: Imported, deck) -> None:
         filled.add(key)
         if least[key] > capacity * 1.005 and key not in over and key not in full:
           over.add(key)
+          start = 0.0 if key in imported.declared else surely_first.get(key, 0.0)
           imported.problems.append(
             f"command {act.command} fills {key[0]}/{key[1]} to {least[key]:,.1f} uL, and the well holds {capacity:,.0f} uL"
+            + (f"; that counts the {start:,.1f} uL it must start with for its draws to stay under the liquid" if start > 0.05 and least[key] - start <= capacity else "")
           )
     resolved.append(replace(act, height=tall if tall is not None else act.height, surface=""))
   imported.acts = resolved
@@ -825,6 +939,9 @@ async def record(imported: Imported, deck) -> List[Step]:
       handler = LiquidHandler(backend=backend, deck=deck)
       await handler.setup()
       for act in imported.acts:
+        if act.kind == "fresh":
+          backend.refresh(deck.get_resource(act.labware).get_item(act.wells[0]), act.height, act.volume)
+          continue
         use = channels[act.mount]
         try:
           if act.kind == "drop":
@@ -891,6 +1008,7 @@ async def rehearse_imported(imported: Imported, **options) -> Rehearsal:
   options.setdefault("traverse_z", tallest(imported) + CLEARANCE)
   options.setdefault("start_volumes", imported.start_volumes())
   options.setdefault("leftovers", True)
+  options.setdefault("waste", {deck.get_resource(name).get_item(well).name for name, well in imported.discards})
   # An 8-channel head is rigid, so it cannot be asked to close up: a plate drawn with rows 8.9 mm apart is
   # still reached. Rows half a millimetre off are another matter; the last tip is then 3.5 mm out.
   options.setdefault("min_channel_pitch", 8.5)

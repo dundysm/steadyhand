@@ -16,13 +16,13 @@ from __future__ import annotations
 
 import math
 from dataclasses import asdict, dataclass, field, replace
-from typing import Callable, Dict, List, Optional, Sequence, Tuple
+from typing import AbstractSet, Callable, Dict, List, Optional, Sequence, Tuple
 from xml.etree import ElementTree as ET
 
 import mujoco
 from pylabrobot.resources import Container, Resource
 
-from .record import Step
+from .record import REFRESH, Step
 from .scene import (
   MM,
   PROBE_CONAFFINITY,
@@ -357,6 +357,7 @@ def rehearse(
   profile: TipProfile = TipProfile(),
   on_sample: Optional[Callable[[mujoco.MjModel, mujoco.MjData, List[Step], str], None]] = None,
   leftovers: bool = False,
+  waste: AbstractSet[str] = frozenset(),
 ) -> Rehearsal:
   """Replay `steps` over the resource tree under `root` and report collisions.
 
@@ -379,6 +380,7 @@ def rehearse(
       or to log.
     leftovers: a draw that is thrown away leaves what stands under the tip in the well, instead of
       being counted in full. For protocols that take off more than a well holds on purpose.
+    waste: names of wells that are used as waste, besides the planner's waste reservoirs.
   """
   steps = list(steps)
   model, xml, boxes, homes, tips = build_model(root, steps, profile, traverse_z)
@@ -544,14 +546,14 @@ def rehearse(
   return Rehearsal(
     steps=steps,
     collisions=collisions,
-    not_rehearsed=[s for s in steps if not s.simulated and s.carried is None],
+    not_rehearsed=[s for s in steps if not s.simulated and s.carried is None and s.kind != REFRESH],
     path_length=path_length,
     samples=samples,
     volumes=volumes(root),
     scene_xml=xml,
     layout=layout(root),
     traverse_z=traverse_z,
-    liquid=liquid_issues(root, steps, start_volumes, leftovers),
+    liquid=liquid_issues(root, steps, start_volumes, leftovers, waste),
   )
 
 
@@ -565,7 +567,8 @@ def is_waste(resource: str) -> bool:
 
 
 def liquid_issues(
-  root: Resource, steps: Sequence[Step], start_volumes: Optional[Dict[str, float]] = None, leftovers: bool = False
+  root: Resource, steps: Sequence[Step], start_volumes: Optional[Dict[str, float]] = None, leftovers: bool = False,
+  waste: AbstractSet[str] = frozenset(),
 ) -> List[LiquidIssue]:
   """Where each aspirate and dispense leaves the tip relative to the liquid and the rim.
 
@@ -593,13 +596,15 @@ def liquid_issues(
   acting = [
     s
     for s in steps
-    if s.carried is not None or (s.kind in ("aspirate", "dispense") and s.reference is not None and s.resource in containers)
+    if s.carried is not None or (s.kind == REFRESH and s.resource in containers) or (s.kind in ("aspirate", "dispense") and s.reference is not None and s.resource in containers)
   ]
   if start_volumes is None:
     held = {name: float(c.tracker.get_used_volume()) for name, c in containers.items()}
     for s in reversed(acting):
       if s.carried is not None:
         carry(held, s.carried[1], s.carried[0])
+      elif s.kind == REFRESH:
+        held[s.resource] = s.before or 0.0
       else:
         held[s.resource] += (s.volume or 0.0) if s.kind == "aspirate" else -(s.volume or 0.0)
   else:
@@ -610,12 +615,12 @@ def liquid_issues(
   put_back: Dict[int, bool] = {}
   next_dispense: Dict[int, str] = {}
   for s in reversed(acting):
-    if s.carried is not None:
+    if s.carried is not None or s.kind == REFRESH:
       continue
     if s.kind == "dispense":
       next_dispense[s.channel] = s.resource
     else:
-      thrown_away[s.index] = is_waste(next_dispense.get(s.channel, ""))
+      thrown_away[s.index] = next_dispense.get(s.channel, "") in waste or is_waste(next_dispense.get(s.channel, ""))
       put_back[s.index] = next_dispense.get(s.channel, "") == s.resource
 
   # wells whose last move was a draw that is thrown away: a removal still going on
@@ -626,6 +631,10 @@ def liquid_issues(
       carry(held, *s.carried)
       for name in s.carried:
         emptying.pop(name, None)
+      continue
+    if s.kind == REFRESH:
+      held[s.resource] = s.volume or 0.0
+      emptying.pop(s.resource, None)
       continue
     container = containers[s.resource]
     floor, rim = cavity_floor_z(container), bounds(container)[1][2]

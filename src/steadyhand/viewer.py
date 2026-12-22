@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING, Dict, List
 
 from pylabrobot.resources import Container, Resource, TipSpot
 
+from .record import REFRESH
 from .scene import bounds, cavity_floor_z, collect_boxes, is_cavity
 
 if TYPE_CHECKING:
@@ -73,7 +74,11 @@ def replay_data(rehearsal: "Rehearsal", *, title: str = "") -> dict:
   commands: List[dict] = []
   index_of: Dict[int, int] = {}
   carries: List[List[str]] = []  # plates that changed places since the last command
+  fresh: List[list] = []  # wells a person refilled or emptied since then: name, what it held, what it holds
   for step in rehearsal.steps:
+    if step.kind == REFRESH:
+      fresh.append([step.resource, round(step.before or 0.0, 4), round(step.volume or 0.0, 4)])
+      continue
     if step.carried is not None:
       carries.append(list(step.carried))
       continue
@@ -84,6 +89,8 @@ def replay_data(rehearsal: "Rehearsal", *, title: str = "") -> dict:
       commands.append({"kind": step.kind, "channels": []})
       if carries:
         commands[-1]["carry"], carries = carries, []
+      if fresh:
+        commands[-1]["fresh"], fresh = fresh, []
     commands[index_of[step.command]]["channels"].append(
       [
         step.channel,
@@ -245,12 +252,15 @@ for (const [name, c] of Object.entries(cav)) {
   if (c.kind === "well") startVolume[name] = c.volume; else startTip[name] = c.has;
 }
 const tipLength = {};
-for (const command of D.commands) for (const ch of command.channels) {
-  const [, , , , reach, name, volume] = ch;
-  if (!(name in cav)) continue;
-  if (command.kind === "aspirate") startVolume[name] += volume || 0;
-  if (command.kind === "dispense") startVolume[name] -= volume || 0;
-  if (command.kind === "pick_up_tip") { startTip[name] = true; tipLength[name] = reach; }
+for (const command of [...D.commands].reverse()) {
+  for (const ch of command.channels) {
+    const [, , , , reach, name, volume] = ch;
+    if (!(name in cav)) continue;
+    if (command.kind === "aspirate") startVolume[name] += volume || 0;
+    if (command.kind === "dispense") startVolume[name] -= volume || 0;
+    if (command.kind === "pick_up_tip") { startTip[name] = true; tipLength[name] = reach; }
+  }
+  for (const [name, before] of command.fresh || []) if (name in startVolume) startVolume[name] = before;
 }
 for (const name in startVolume) startVolume[name] = Math.max(0, startVolume[name]);
 // a tip that was picked up and dropped back keeps its place; one dropped into an empty spot leaves it empty at the start
@@ -272,6 +282,7 @@ function stateAt(t) {
         const twin = to + name.slice(from.length);
         if (twin in volume) { volume[twin] = volume[name]; volume[name] = 0; }
       }
+    for (const [name, , after] of command.fresh || []) if (name in volume) volume[name] = after;  // refilled or emptied by a person
     for (const [c, x, y, z, reach, name, vol] of command.channels) {
       const s = chan[c];
       s.x = x; s.y = y;

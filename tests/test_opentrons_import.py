@@ -329,6 +329,83 @@ def test_the_volume_worked_out_for_a_well_keeps_its_own_draws_under_the_liquid_h
   assert list(imported.assumed) == [("reagents", "A1")] and not result.liquid, (imported.report(), result.report())
 
 
+def pause(message):
+  return {"commandType": "waitForResume", "params": {"message": message}, "result": {}}
+
+
+def carried(source, well, dest, to, volume):
+  return [at("aspirate", source, well, volume), at("dispense", dest, to, volume)]
+
+
+def small_draws(imported):
+  return [p for p in imported.problems if "no less than" in p]
+
+
+def test_a_small_draw_that_is_thrown_away_or_put_straight_back_is_noted_and_one_that_is_delivered_is_a_problem():
+  start = liquid("trough", {"A1": 5000.0})
+  imported, _ = rehearsed(analysis(
+    start, PICK, at("aspirate", "trough", "A1", 5.0), at("dispense", "trough", "A1", 5.0),  # a rinse
+    at("aspirate", "trough", "A1", 5.0), here("moveToAddressableArea", addressableAreaName="fixedTrash"),
+    here("dispenseInPlace", 5.0), here("dropTipInPlace"),
+  ))  # fmt: skip
+  assert not small_draws(imported) and any("put straight back: 2." in note for note in imported.notes)
+  imported, _ = rehearsed(analysis(start, PICK, *carried("trough", "A1", "plate", "A1", 5.0), here("dropTipInPlace")))
+  assert len(small_draws(imported)) == 1
+  # part of a draw put back is still a draw of that size delivered
+  imported, _ = rehearsed(analysis(
+    start, PICK, at("aspirate", "trough", "A1", 5.0), at("dispense", "trough", "A1", 2.0), at("dispense", "plate", "A1", 3.0), here("dropTipInPlace"),
+  ))  # fmt: skip
+  assert len(small_draws(imported)) == 1
+
+
+def test_washes_thrown_into_a_plain_well_are_removals_and_samples_pooled_in_one_are_not():
+  start = liquid("trough", {"A1": 5000.0})
+  wash = [step for _ in range(3) for step in (*carried("trough", "A1", "plate", "A1", 200.0), *carried("plate", "A1", "trough", "A12", 220.0))]
+  imported, result = rehearsed(analysis(start, PICK, *wash, *carried("trough", "A1", "plate", "A1", 200.0), here("dropTipInPlace")))
+  assert imported.discards == {("reagents", "A12")}
+  assert imported.ok and result.ok, (imported.report(), result.report())
+  assert ("assay_plate", "A1") not in imported.assumed and any("reagents/A12" in note for note in imported.notes)
+  pool = [step for well in ("A1", "A2", "A3") for step in (*carried("trough", "A1", "plate", well, 100.0), *carried("plate", well, "trough", "A12", 220.0))]
+  imported, result = rehearsed(analysis(start, PICK, *pool, here("dropTipInPlace")))
+  assert not imported.discards and any(volume > 100.0 for volume in imported.assumed.values())  # 220 uL is not there unless it was put there
+
+
+def test_a_pause_that_asks_for_a_refill_refills_the_well_it_names_and_no_other():
+  use = [step for _ in range(45) for step in (at("aspirate", "trough", "A1", 200.0), here("moveToAddressableArea", addressableAreaName="fixedTrash"), here("dispenseInPlace", 200.0))]
+
+  def run(message, *before):
+    return rehearsed(analysis(*before, PICK, *use, pause(message), *use, here("dropTipInPlace")))
+
+  full = liquid("trough", {"A1": 10000.0})
+  imported, result = run("Please refill the buffer in A1 (slot 2)", full)
+  assert imported.ok and result.ok, (imported.report(), result.report())
+  assert any("refill or empty" in note and "reagents/A1" in note for note in imported.notes)
+  assert abs(result.volumes["reagents_well_A1"] - 1000.0) < 1e-6 and not result.not_rehearsed
+  assert run("Please refill the buffer in A1 (slot 2)")[0].ok  # with none declared, it is filled to the same volume twice
+  for other in ("Please refill the buffer in A2", "Please refill A1 in slot 5", "Centrifuge, and replace A1", "Check A1"):
+    imported, result = run(other, full)
+    assert not imported.ok and not any(a.kind == "fresh" and "A1" in a.wells for a in imported.acts), other
+
+
+def test_a_waste_a_person_empties_starts_again_and_one_nobody_empties_overflows():
+  waste = labware("bin", TROUGH, "5", "liquid waste")
+  fill = [step for _ in range(50) for step in (at("aspirate", "trough", "A1", 200.0), at("dispense", "bin", "A1", 200.0))]
+
+  def run(*between):
+    return rehearsed(analysis(waste, liquid("trough", {"A1": 14000.0, "A2": 14000.0}), PICK, *fill, *between, *[{**s, "params": {**s["params"], "wellName": "A2"}} if s["commandType"] == "aspirate" else s for s in fill], here("dropTipInPlace")))
+
+  assert run(pause("Please empty liquid waste before resuming."))[0].ok
+  assert any("fills waste_2/A1" in p for p in run()[0].problems)
+  assert any("fills waste_2/A1" in p for p in run(pause("Please empty tips from waste before resuming."))[0].problems)
+
+
+def test_an_overflow_that_rests_on_a_start_volume_says_so():
+  imported, _ = rehearsed(analysis(PICK, *[
+    step for _ in range(2) for step in (at("aspirate", "trough", "A1", 150.0), at("dispense", "plate", "A1", 150.0))
+  ], at("aspirate", "plate", "A1", 200.0, z=5.0), at("dispense", "plate", "A2", 200.0), here("dropTipInPlace")))  # fmt: skip
+  assert any("fills assay_plate/A1" in p and "it must start with" in p for p in imported.problems), imported.problems
+
+
 def test_modules_waits_and_labware_the_protocol_calls_waste_are_reported_for_what_they_are():
   doc = analysis(
     {"commandType": "loadModule", "params": {"model": "temperatureModuleV2", "location": {"slotName": "3"}}, "result": {"moduleId": "temp"}},

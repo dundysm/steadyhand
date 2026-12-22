@@ -26,11 +26,11 @@ or ran out of time.
   reading these same protocols, so the second column is not an outside test. The fixes: labware swapped
   into a slot was drawn inside what stood there, liquid in tapered wells was guessed too high, racks for
   parking tips were taken to be full, and rows 8.9 mm apart failed a spacing check.
-- **About half of the findings are real.** Of 24 drawn at random and read against the source, 12 have a
-  problem worth fixing, 5 are true but minor, 5 are on purpose and 2 are false alarms. With 24 read, the
-  share worth fixing could be anywhere from about 31% to 69%. Each one is in
+- **About half of the findings are real.** Of 24 drawn at random and read against the source, 13 have a
+  problem worth fixing, 5 are true but minor, 4 are on purpose and 2 are false alarms. With 24 read, the
+  share worth fixing could be anywhere from about 35% to 72%. Each one is in
   [library/read.md](library/read.md).
-- **A real protocol can still carry a wrong line.** 2 of the 12 also had a false line, and in 3 more the
+- **A real protocol can still carry a wrong line.** 2 of the 13 also had a false line, and in 3 more the
   problem is there but is reported as another.
 - **False alarms known and not fixed:** air drawn just under the rim counts as a draw below the pipette's
   minimum; a pause that asks for a tube to be replaced or the waste emptied is not acted on; liquid

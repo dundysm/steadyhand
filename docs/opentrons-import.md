@@ -57,7 +57,7 @@ steadyhand rehearsal: FAIL
 | A well asked for more than it holds | Followed from what the protocol declares, command by command |
 | A well filled past its capacity | The same, against the capacity in the labware definition |
 | A draw with the tip above the liquid, or one the liquid falls away from | The replay, from the well's shape and the height the protocol sends the tip to |
-| A volume below what the pipette is specified for | A table of the pipettes' lower limits |
+| A volume below what the pipette is specified for | A table of the pipettes' lower limits. A draw that is thrown away or put straight back is noted, not failed |
 | A tip sent below the floor of a well, into its wall or into anything else on the way | The replay, at the height and the sideways offset the protocol gives. A `move_to` into a well is replayed too, though nothing is drawn |
 
 ## Wells with no liquid declared
@@ -77,7 +77,13 @@ A well the protocol does declare is held to what it declares.
   takes no liquid, and the air leaves first at the next dispense.
 - **The trash.** Liquid dispensed or blown out into the trash goes to a waste reservoir that
   stands beside the deck in the replay. Labware the protocol itself names waste or trash is
-  treated as waste too, so a draw that ends there is a removal and may empty a well.
+  treated as waste too, so a draw that ends there is a removal and may empty a well. So is a well
+  that is only ever delivered to, more than once, mostly from wells that are filled again later, as
+  when washes are taken off into a plain trough. The report names it.
+- **A pause that asks for a refill.** Where the message names the well, in labware of 24 wells or fewer
+  that the run only takes from, the well holds its starting volume again after the pause. Where it asks for
+  the waste to be emptied, the waste is empty. The report names both. Any other request, such as
+  a new plate, is not acted on.
 - **Older protocols.** For API 2.13 and before, Opentrons' analysis reports every draw and delivery at
   the top of its well, wherever the tip really goes. steadyhand runs that analysis itself and puts
   the real heights back. A saved analysis of such a protocol does not have them, so it is stopped at
@@ -85,7 +91,8 @@ A well the protocol does declare is held to what it declares.
 - **The inside of a well** is taken from the labware definition. Older versions of Opentrons' own
   labware do not give it, and are lent the shape of the newest version where depth and width agree.
   Where no shape is known, what stands under a tip in a tapered well is a guess: it goes into the
-  volume to load, and a well is never said to overflow because of it.
+  volume to load, and a well is never said to overflow because of it. An overflow that rests on a start
+  volume worked out here says so.
 - **Labware swapped into a slot** where something else stood is drawn beside the deck, and what stands
   around it is not checked. The report names it.
 - **Parked tips.** A rack that tips are put back into where none was taken is one that starts empty there.

@@ -66,7 +66,7 @@
   labware, uses the 96-channel pipette or picks up part of a column of tips. Labware on a module
   or an adapter is drawn at deck height, and module commands are passed over. Of
   other people's it has been run on the 833 in Opentrons' public library. Of 24 protocols with
-  findings read against the source, 12 had a problem worth fixing, so read a finding before you
+  findings read against the source, 13 had a problem worth fixing, so read a finding before you
   act on it: see [Measurements](../evals/RESULTS.md).
 - **PyLabRobot 1.0.** steadyhand targets the 0.2 line, the current stable release.
 - **Exact shapes.** Round wells are treated as square, tip-rack holes are not modelled, and a
