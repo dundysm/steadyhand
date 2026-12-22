@@ -70,6 +70,7 @@ _STOPS_UNDER = ("robot/", "unsafe/")  # moves the arm or the plunger past the ch
 # What a person writes on purpose is said in the notes and does not fail the run.
 TOUCH = 1.0  # mm a tip may press into the side of a well on a `move_to`: how protocols knock off a drop
 GRAZE = 0.25  # mm it may on a draw or delivery in the middle of a well; the width of a tip is nominal, no better known
+COVER = 0.1  # mm of liquid over the tip in a well this works out the volume of: more than the replay asks for
 DROPPED_FROM = 10.0  # mm above the rim a delivery may be made from, to keep the tip clean
 
 
@@ -736,7 +737,8 @@ def follow_liquid(imported: Imported, deck) -> None:
           continue
         net[key] = net.get(key, 0.0) - act.volume
         deep = -act.height if act.surface else act.height  # under the tip, or under the surface it is held to
-        need[key] = max(need.get(key, 0.0), standing(key, deep, surely) - net[key])
+        cover = 0.0 if surely or act.surface else COVER
+        need[key] = max(need.get(key, 0.0), standing(key, deep + cover, surely) - net[key])
     return need
 
   def capacity_of(key: Tuple[str, str]) -> float:
@@ -907,7 +909,11 @@ def _on_purpose(imported: Imported, result: Rehearsal) -> Rehearsal:
     return c.depth <= (TOUCH if c.step in aimed else GRAZE)
 
   touches = [c for c in result.collisions if on_purpose(c)]
-  dropped = [i for i in result.liquid if i.kind == "outside" and i.action == "dispense" and i.gap <= DROPPED_FROM]
+
+  def from_above(issue) -> bool:
+    return issue.kind == "outside" and issue.action == "dispense" and issue.gap <= DROPPED_FROM
+
+  dropped = [i for i in result.liquid if from_above(i)]
   if touches:
     where = Counter(c.resource for c in touches)
     imported.notes.append(
@@ -923,8 +929,8 @@ def _on_purpose(imported: Imported, result: Rehearsal) -> Rehearsal:
   if touches or dropped:
     result = replace(
       result,
-      collisions=[c for c in result.collisions if c not in touches],
-      liquid=[i for i in result.liquid if i not in dropped],
+      collisions=[c for c in result.collisions if not on_purpose(c)],
+      liquid=[i for i in result.liquid if not from_above(i)],
     )
   return result
 

@@ -38,8 +38,8 @@ steadyhand import: FAIL  Three mistakes Opentrons' analysis lets through  (Opent
   slot D2  reagents (nest_12_reservoir_15ml)
   commands: 34, of which 11 draws and 11 deliveries of liquid, 2 tip pick-ups
   liquid the protocol declares: 1 well
-  wells drawn from with no liquid declared: 1. Each was given the least that keeps every draw under the liquid, 629 uL in all:
-    reagents/A2: 629.0 uL
+  wells drawn from with no liquid declared: 1. Each was given the least that keeps every draw under the liquid, 663 uL in all:
+    reagents/A2: 663.0 uL
   problems: 3
     - draws 2 uL with the p1000_single_flex, 1 time; that pipette is specified for no less than 5 uL
     - command 18 draws 100 uL from reagents/A1, which holds 0.0 uL then
@@ -66,7 +66,7 @@ Most protocols do not say what their reagent wells start with. For every well th
 and has nothing declared, steadyhand works out the least it must hold for every draw to stay
 under the liquid at the height the protocol draws from, and lists it. That number includes what
 stands below the tip and cannot be reached, so it is the volume to load, not the volume used:
-the 629 uL above is 400 uL of draws and what a 15 mL trough well holds below a tip 1 mm off its
+the 663 uL above is 400 uL of draws and what a 15 mL trough well holds below a tip 1 mm off its
 floor.
 
 A well the protocol does declare is held to what it declares.

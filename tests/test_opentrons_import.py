@@ -321,6 +321,14 @@ def test_a_guess_at_what_stands_in_a_tapered_well_does_not_make_it_overflow():
   assert not newest_shapes(name, {**body, "namespace": "somebody"})
 
 
+@pytest.mark.parametrize("volume", [1.0, 10.0, 100.0])
+def test_the_volume_worked_out_for_a_well_keeps_its_own_draws_under_the_liquid_however_small(volume):
+  imported, result = rehearsed(analysis(
+    PICK, at("aspirate", "trough", "A1", volume), at("dispense", "plate", "A1", volume), here("dropTipInPlace"),
+  ))  # fmt: skip
+  assert list(imported.assumed) == [("reagents", "A1")] and not result.liquid, (imported.report(), result.report())
+
+
 def test_modules_waits_and_labware_the_protocol_calls_waste_are_reported_for_what_they_are():
   doc = analysis(
     {"commandType": "loadModule", "params": {"model": "temperatureModuleV2", "location": {"slotName": "3"}}, "result": {"moduleId": "temp"}},
