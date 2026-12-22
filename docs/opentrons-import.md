@@ -57,7 +57,7 @@ steadyhand rehearsal: FAIL
 | A well filled past its capacity | The same, against the capacity in the labware definition |
 | A draw with the tip above the liquid, or one the liquid falls away from | The replay, from the well's shape and the height the protocol sends the tip to |
 | A volume below what the pipette is specified for | A table of the pipettes' lower limits |
-| A tip or a channel that runs into something | The replay |
+| A tip sent below the floor of a well, into its wall or into anything else on the way | The replay, at the height and the sideways offset the protocol gives. A `move_to` into a well is replayed too, though nothing is drawn |
 
 ## Wells with no liquid declared
 
@@ -96,7 +96,11 @@ Said in the report, by name, every time:
   clean.
 - **Modules.** Labware on a heater-shaker, a temperature module, a thermocycler or an adapter is
   drawn at deck height. Module commands, waits and pauses are counted and passed over.
-- **Touch tip, liquid probing, flow rates and delays** are not modelled.
+- **Commands steadyhand does not know**, and those that move the arm directly (`robot/...`), stop the
+  replay the same way.
+- **Touch tip** is checked for depth only: the tip goes to that height in the middle of the well, not
+  to the walls it is meant to touch.
+- **Liquid probing, flow rates and delays** are not modelled.
 - **Analysing a protocol runs its Python.** That is how Opentrons' analysis works, in the app
   too. Rehearse files you would be willing to import there.
 

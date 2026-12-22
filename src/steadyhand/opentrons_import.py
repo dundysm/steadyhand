@@ -25,9 +25,9 @@ import sys
 import tempfile
 import warnings
 from collections import Counter
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Dict, List, NamedTuple, Optional, Sequence, Tuple
 
 from .opentrons_robots import FLEX, OT2, OT2_SIMULATOR, Profile, _definitions
 from .record import RecordingBackend, Step
@@ -47,13 +47,21 @@ _LEAST: Tuple[Tuple[str, float], ...] = (
 # Commands that move no liquid and need no place in the replay.
 _PASSED_OVER = {
   "comment", "custom", "savePosition", "setRailLights", "setStatusBar", "prepareToAspirate", "configureForVolume",
-  "touchTip", "loadLiquidClass", "verifyTipPresence", "getTipPresence", "getNextTip", "liquidProbe",
+  "loadLiquidClass", "verifyTipPresence", "getTipPresence", "getNextTip", "liquidProbe",
   "tryLiquidProbe", "reloadLabware", "loadLid", "loadLidStack", "setTipState",
 }  # fmt: skip
 # Commands that take a tip away from the well it was in: to the trash, to a point in space, or home.
 _ELSEWHERE = {
   "home", "moveRelative", "moveToCoordinates", "moveToAddressableArea", "moveToAddressableAreaForDropTip", "retractAxis",
 }  # fmt: skip
+
+
+# Commands the replay cannot follow and that change what comes after them: the run is not called clean past one.
+_STOPS = {
+  "moveLabware", "moveLid", "configureNozzleLayout", "flexStacker/retrieve", "flexStacker/store", "flexStacker/fill",
+  "flexStacker/empty",
+}  # fmt: skip
+_STOPS_UNDER = ("robot/", "unsafe/")  # moves the arm or the plunger past the checks the other commands go through
 
 
 class ImportFailed(RuntimeError):
@@ -71,15 +79,29 @@ class Placed:
   trash: bool = False  # an OT-2's fixed trash, loaded as labware by older API levels
 
 
+class Spot(NamedTuple):
+  """Where a tip is in a well: how far from the middle, and how high."""
+
+  item: Placed
+  wells: Tuple[str, ...]
+  height: float  # mm above the well floor, or above the liquid when `surface` is set
+  x: float = 0.0
+  y: float = 0.0
+  surface: str = ""  # "now" or "end": the height counts from the liquid, before or after the volume moves
+
+
 @dataclass(frozen=True)
 class Act:
-  kind: str  # "pick_up", "aspirate", "dispense", "drop", "return"
+  kind: str  # "pick_up", "visit" (a tip sent into a well with nothing drawn), "aspirate", "dispense", "drop", "return"
   mount: str
   labware: str = ""
   wells: Tuple[str, ...] = ()
   volume: float = 0.0  # uL of liquid per channel; air is left out
-  height: float = 0.0  # mm the tip's end is above the well floor
+  height: float = 0.0  # mm the tip's end is above the well floor; below it when negative
   command: int = 0  # the command's place in the analysis, counting from 1
+  x: float = 0.0  # mm to the right of the middle of the well
+  y: float = 0.0  # mm to the back of it
+  surface: str = ""  # as in `Spot`; empty once `follow_liquid` has worked the height out
 
 
 @dataclass
@@ -335,18 +357,14 @@ def read(
       return slot, f"{what} on {on}" if on else what
     return None
 
-  def height(params: Dict[str, Any], item: Placed, well: str) -> float:
-    where = params.get("wellLocation") or {}
+  def spot(where: Dict[str, Any], item: Placed, well: str, reached: Tuple[str, ...]) -> Spot:
     depth = float(item.body["wells"][well]["depth"])
-    z = float((where.get("offset") or {}).get("z", 0.0))
+    offset = where.get("offset") or {}
+    x, y, z = (float(offset.get(axis, 0.0) or 0.0) for axis in "xyz")
     origin = where.get("origin", "top")
-    if origin == "bottom":
-      return z
-    if origin == "center":
-      return depth / 2 + z
-    if origin == "meniscus":
-      return -1.0  # worked out against the liquid when the action is recorded
-    return depth + z
+    if origin == "meniscus":  # worked out against the liquid once that has been followed
+      return Spot(item, reached, z, x, y, "end" if where.get("volumeOffset") == "operationVolume" else "now")
+    return Spot(item, reached, {"bottom": 0.0, "center": depth / 2}.get(origin, depth) + z, x, y)
 
   for number, command in enumerate(commands, start=1):
     kind = command.get("commandType", "?")
@@ -365,6 +383,8 @@ def read(
       state[made.get("pipetteId", "")] = {"tip": False, "liquid": 0.0, "air": 0.0, "at": None}
       continue
     if kind == "loadLabware":
+      if result.stopped:  # nothing followed uses it, and it may stand where something else was taken from
+        continue
       found = place(params.get("location"))
       identity = made.get("labwareId", "")
       if found is None:  # off the deck, or somewhere this does not follow
@@ -416,11 +436,11 @@ def read(
     if kind in ("waitForDuration", "waitForResume", "delay", "pause"):
       passed["waits and pauses"] += 1
       continue
+    if kind in _STOPS or kind.startswith(_STOPS_UNDER):
+      stop(number, f"command {number} is {kind}, which the replay does not follow yet")
+      continue
     if "/" in kind:  # a module's command: heaterShaker/..., thermocycler/..., temperatureModule/...
       passed[f"{kind.split('/')[0]} commands"] += 1
-      continue
-    if kind in ("moveLabware", "moveLid", "configureNozzleLayout", "flexStacker/retrieve", "flexStacker/store"):
-      stop(number, f"command {number} is {kind}, which the replay does not follow yet")
       continue
     tool = pipettes.get(params.get("pipetteId", ""))
     if tool is None:
@@ -461,42 +481,49 @@ def read(
         result.acts.append(Act("drop", mount, command=number))
       held.update(tip=False, liquid=0.0, air=0.0, at=None)
       continue
-    if kind == "moveToWell":
+    if kind in ("moveToWell", "touchTip"):  # a touch is taken at the middle of the well: its depth is checked, not its walls
       item = by_id.get(params.get("labwareId", ""))
       well = str(params.get("wellName", ""))
       held["at"] = None
       if item is not None and well in item.body["wells"] and not item.tips:
         reached = _wells_reached(item.body, well, channels)
         if reached is not None:
-          held["at"] = (item, reached, height(params, item, well), item.trash)
+          held["at"] = there = spot(params.get("wellLocation") or {}, item, well, reached)
+          inside = there.surface or there.height < float(item.body["wells"][well]["depth"])
+          if held["tip"] and inside and not item.trash:
+            result.acts.append(
+              Act("visit", mount, item.name, reached, 0.0, there.height, number, there.x, there.y, there.surface)
+            )
       continue
-    if kind in ("aspirate", "dispense", "blowout", "blowOut"):
+    if kind in ("aspirate", "dispense", "blowout", "blowOut", "aspirateWhileTracking", "dispenseWhileTracking"):
       found = target()
       if not found:
         continue
       item, well, reached = found
-      held["at"] = (item, reached, height(params, item, well), item.trash)
+      # A tip that follows the liquid is taken at the lowest place it goes: where a draw ends, where a delivery starts.
+      where = {"aspirateWhileTracking": "trackToLocation", "dispenseWhileTracking": "trackFromLocation"}.get(kind, "wellLocation")
+      held["at"] = spot(params.get(where) or {}, item, well, reached)
     elif kind in ("aspirateInPlace", "dispenseInPlace", "blowOutInPlace", "airGapInPlace"):
       pass  # wherever the tip already is; `at` is None over the trash
-    else:
-      passed[kind] += 1
+    else:  # a pipette did something this does not know: what its tips hold from here on is a guess
+      stop(number, f"command {number} is {kind}, which the replay does not follow yet")
       continue
 
     volume = float(params.get("volume", 0.0) or 0.0)
-    at = held["at"]
+    at: Optional[Spot] = held["at"]
     if kind == "airGapInPlace":
       held["air"] += volume
       continue
-    if kind in ("aspirate", "aspirateInPlace"):
-      depth = float(at[0].body["wells"][at[1][0]]["depth"]) if at else 0.0
-      if at is None or at[3] or at[2] >= depth:  # over the trash, or at or above the rim of a well: air
+    if kind in ("aspirate", "aspirateInPlace", "aspirateWhileTracking"):
+      depth = float(at.item.body["wells"][at.wells[0]]["depth"]) if at else 0.0
+      if at is None or at.item.trash or (not at.surface and at.height >= depth):  # over the trash, or at or above the rim of a well: air
         held["air"] += volume
         air_draws += 1
         continue
       if 0.0 < volume < _least(pipette):
         small[(pipette, volume)] += 1
       held["liquid"] += volume
-      result.acts.append(Act("aspirate", mount, at[0].name, at[1], volume, at[2], number))
+      result.acts.append(Act("aspirate", mount, at.item.name, at.wells, volume, at.height, number, at.x, at.y, at.surface))
       continue
     # a dispense or a blow-out: the air under the liquid leaves first
     if kind in ("blowout", "blowOut", "blowOutInPlace"):
@@ -508,10 +535,10 @@ def read(
     held["liquid"] -= out
     if out <= 1e-9:
       continue
-    if at is None or at[3]:
+    if at is None or at.item.trash:
       result.acts.append(Act("dispense", mount, WASTE, ("A1",) * channels, out, 0.0, number))
     else:
-      result.acts.append(Act("dispense", mount, at[0].name, at[1], out, at[2], number))
+      result.acts.append(Act("dispense", mount, at.item.name, at.wells, out, at.height, number, at.x, at.y, at.surface))
 
   result.labware = {item.name: item for item in by_id.values() if not item.trash}
   if not result.stopped:
@@ -604,7 +631,8 @@ def follow_liquid(imported: Imported, deck) -> None:
         continue
       drawn.add(key)
       net[key] = net.get(key, 0.0) - act.volume
-      under = liquid_volume(container(*key), max(act.height, 0.0)) if act.height >= 0 else 0.0
+      deep = -act.height if act.surface else act.height  # what stands under the tip, or under the surface it is held to
+      under = liquid_volume(container(*key), max(deep, 0.0))
       need[key] = max(need.get(key, 0.0), under - net[key])
   for key in sorted(drawn):
     if key in imported.declared:
@@ -624,16 +652,19 @@ def follow_liquid(imported: Imported, deck) -> None:
       imported.problems.append(f"{key[0]}/{key[1]} {what} {volume:,.1f} uL, and the well holds {capacity:,.0f} uL")
   resolved: List[Act] = []
   for act in imported.acts:
-    if act.kind not in ("aspirate", "dispense") or act.labware == WASTE:
+    if act.kind not in ("aspirate", "dispense", "visit") or act.labware == WASTE:
       resolved.append(act)
       continue
-    tall = act.height
+    tall: Optional[float] = None if act.surface else act.height
     for well in dict.fromkeys(act.wells):
       key = (act.labware, well)
       share = act.volume * act.wells.count(well)
       before = held.get(key, 0.0)
-      if tall < 0:  # at the liquid's surface, as the analysis leaves it to the robot
-        tall = max(0.1, liquid_height(container(*key), max(before - (share if act.kind == "aspirate" else 0.0), 0.0)))
+      if tall is None:  # held to the liquid's surface, which the analysis leaves to the robot to find
+        moved = {"aspirate": -share, "dispense": share}.get(act.kind, 0.0) if act.surface == "end" else 0.0
+        tall = max(0.1, liquid_height(container(*key), max(before + moved, 0.0)) + act.height)
+      if act.kind == "visit":
+        continue
       if act.kind == "aspirate":
         if share > before + 1e-6 and key not in dry:
           dry.add(key)
@@ -649,7 +680,7 @@ def follow_liquid(imported: Imported, deck) -> None:
           imported.problems.append(
             f"command {act.command} fills {key[0]}/{key[1]} to {held[key]:,.1f} uL, and the well holds {capacity:,.0f} uL"
           )
-    resolved.append(act if tall == act.height else Act(act.kind, act.mount, act.labware, act.wells, act.volume, tall, act.command))
+    resolved.append(replace(act, height=tall if tall is not None else act.height, surface=""))
   imported.acts = resolved
   imported.final = held
 
@@ -691,7 +722,12 @@ async def record(imported: Imported, deck) -> List[Step]:
             await handler.drop_tips(items, use_channels=use)
             continue
           together = len(items) > 1 and len(set(act.wells)) == 1
-          offsets = [Coordinate(0, (3.5 - i) * PITCH if together else 0, 0) for i in range(len(items))]
+          # The well floor is height 0; a tip sent below it is sent there, so that the replay runs into the floor.
+          below = min(act.height, 0.0) if act.labware != WASTE else 0.0
+          offsets = [Coordinate(act.x, act.y + ((3.5 - i) * PITCH if together else 0), below) for i in range(len(items))]
+          if act.kind == "visit":
+            backend.visit(items, [handler.head[c].get_tip() for c in use], use, offsets, max(act.height, 0.05))
+            continue
           send = handler.aspirate if act.kind == "aspirate" else handler.dispense
           tall = max(act.height, 0.05) if act.labware != WASTE else 5.0
           await send(
@@ -749,6 +785,6 @@ def load(path: Path, labware: Sequence[Path] = ()) -> Imported:
 
 
 __all__ = [
-  "Act", "ImportFailed", "Imported", "Placed", "analyse", "build_deck", "custom_definitions", "follow_liquid",
+  "Act", "ImportFailed", "Imported", "Placed", "Spot", "analyse", "build_deck", "custom_definitions", "follow_liquid",
   "load", "read", "record", "rehearse_imported",
 ]

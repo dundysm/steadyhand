@@ -40,7 +40,7 @@ class Step:
 
   index: int
   command: int  # steps recorded from the same PyLabRobot call share a command number
-  kind: str  # "pick_up_tip", "aspirate", "dispense", "drop_tip", "carry" or "unsimulated:<name>"; a "carry"
+  kind: str  # "pick_up_tip", "aspirate", "dispense", "drop_tip", "move_to", "carry" or "unsimulated:<name>"; a "carry"
   # is a plate taken from one place to another, its resource "<plate it stood as>><plate it stands as>"
   channel: int
   resource: str
@@ -165,6 +165,21 @@ class RecordingBackend(LiquidHandlerChatterboxBackend):
 
   async def dispense(self, ops: List[SingleChannelDispense], use_channels: List[int], **backend_kwargs):
     self._pipette("dispense", ops, use_channels)
+
+  def visit(self, resources, tips, use_channels: List[int], offsets, height: float) -> None:
+    """Record tips sent to `height` mm above the floor of `resources` with nothing drawn or delivered.
+
+    PyLabRobot has no such command; an imported protocol's `move_to` is one.
+    """
+    self._command += 1
+    for resource, tip, channel, offset in zip(resources, tips, use_channels, offsets):
+      x, y, z = _cavity_floor(resource)
+      reach = tip.total_tip_length - tip.fitting_depth
+      self._add(
+        kind="move_to", channel=channel, resource=resource.name,
+        reference=(x + offset.x, y + offset.y, z + offset.z + height + reach),
+        tip_length=tip.total_tip_length, fitting_depth=tip.fitting_depth,
+      )  # fmt: skip
 
   def carry(self, before: str, after: str) -> None:
     """Record that the plate standing as `before` now stands as `after`, with everything in it."""

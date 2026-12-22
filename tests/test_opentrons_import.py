@@ -150,6 +150,82 @@ def test_what_the_replay_does_not_follow_stops_it_by_name_and_the_run_is_not_cal
   assert "96-channel" in oi.read(ninety_six).stopped
 
 
+def moved(step, **offset):
+  """The same command with its place in the well shifted, or counted from the liquid."""
+  where = step["params"]["wellLocation"]
+  where["offset"].update({k: v for k, v in offset.items() if k in "xyz"})
+  where.update({k: v for k, v in offset.items() if k not in "xyz"})
+  return step
+
+
+FILL = (at("aspirate", "trough", "A1", 100.0), at("dispense", "plate", "A1", 100.0))
+
+
+@pytest.mark.parametrize("name, steps, part", [
+  ("a delivery 3 mm under the floor", (FILL[0], at("dispense", "plate", "A1", 100.0, z=-3.0)), "floor"),
+  ("a draw 1 mm under the floor, the height once taken for the liquid's surface",
+   (*FILL, at("aspirate", "plate", "A1", 50.0, z=-1.0), at("dispense", "plate", "A2", 50.0)), "floor"),
+  ("a delivery 4.5 mm off the middle", (FILL[0], moved(at("dispense", "plate", "A1", 100.0), x=4.5)), "wall"),
+  ("a move with nothing drawn, 2 mm under the floor", (*FILL, at("moveToWell", "plate", "A1", z=-2.0)), "floor"),
+  ("a touch deeper than the well", (*FILL, at("touchTip", "plate", "A1", origin="top", z=-13.0)), "floor"),
+], ids=lambda value: value if isinstance(value, str) and " " in value else "")  # fmt: skip
+def test_a_tip_sent_into_the_floor_or_the_wall_of_a_well_is_a_collision(name, steps, part):
+  imported, result = rehearsed(analysis(
+    liquid("trough", {"A1": 5000.0}), at("pickUpTip", "tips", "A1", origin="top", z=0.0), *steps, here("dropTipInPlace"),
+  ))  # fmt: skip
+  assert imported.ok, imported.report()
+  assert any(c.resource == "assay_plate" and part in c.geom and c.part == "tip" for c in result.collisions), result.report()
+
+
+def test_a_tip_off_the_middle_on_the_floor_or_passing_through_a_well_without_touching_it_is_no_collision():
+  imported, result = rehearsed(analysis(
+    liquid("trough", {"A1": 5000.0}), at("pickUpTip", "tips", "A1", origin="top", z=0.0), FILL[0],
+    moved(at("dispense", "plate", "A1", 100.0), x=1.5, y=-1.5), at("moveToWell", "plate", "A1", z=2.0),
+    at("touchTip", "plate", "A1", origin="top", z=-1.0), at("aspirate", "plate", "A1", 50.0, z=0.0),
+    at("dispense", "plate", "A2", 50.0), here("dropTipInPlace"),
+  ))  # fmt: skip
+  assert imported.ok and result.ok, (imported.report(), result.report())
+  assert [s.kind for s in result.steps].count("move_to") == 2
+
+
+def test_a_height_counted_from_the_liquid_is_kept_and_a_tip_that_follows_the_liquid_is_followed():
+  def draw(z):
+    return moved(at("aspirate", "trough", "A1", 100.0, origin="meniscus", z=z), volumeOffset="operationVolume")
+
+  def run(step):
+    return rehearsed(analysis(
+      liquid("trough", {"A1": 5000.0}), at("pickUpTip", "tips", "A1", origin="top", z=0.0),
+      step, at("dispense", "plate", "A1", 100.0), here("dropTipInPlace"),
+    ))  # fmt: skip
+
+  imported, result = run(draw(-1.0))
+  assert imported.ok and result.ok, result.report()
+  assert any(i.kind == "air" for i in run(draw(5.0))[1].liquid_failures)  # 5 mm above it
+
+  tracking = draw(-1.0)
+  tracking["commandType"] = "aspirateWhileTracking"
+  end = tracking["params"].pop("wellLocation")
+  tracking["params"].update(trackToLocation=end, trackFromLocation={**end, "volumeOffset": 0.0})
+  followed, tracked = run(tracking)
+  assert followed.ok and tracked.ok, (followed.report(), tracked.report())
+  assert abs(tracked.volumes["reagents_well_A1"] - 4900.0) < 1e-6 and abs(tracked.volumes["assay_plate_well_A1"] - 100.0) < 1e-6
+
+
+@pytest.mark.parametrize("kind", ["flexStacker/retrieve", "robot/moveTo", "unsafe/placeLabware", "pressureDispense"])
+def test_a_command_that_moves_things_unseen_stops_the_replay_and_is_not_counted_among_the_modules(kind):
+  imported = oi.read(analysis(at("pickUpTip", "tips", "A1", origin="top", z=0.0), here(kind, 50.0), *FILL))
+  assert kind in imported.stopped and not imported.ok
+  assert [a.kind for a in imported.acts] == ["pick_up"]
+
+
+def test_labware_loaded_after_the_replay_stopped_is_not_put_on_top_of_what_stood_there():
+  move = {"commandType": "moveLabware", "params": {"labwareId": "plate"}, "result": {}}
+  imported, result = rehearsed(analysis(
+    at("pickUpTip", "tips", "A1", origin="top", z=0.0), *FILL, move, labware("later", TROUGH, "1", "later"),
+  ))  # fmt: skip
+  assert "later" not in imported.labware and not result.collisions
+
+
 def test_modules_waits_and_labware_the_protocol_calls_waste_are_reported_for_what_they_are():
   doc = analysis(
     {"commandType": "loadModule", "params": {"model": "temperatureModuleV2", "location": {"slotName": "3"}}, "result": {"moduleId": "temp"}},

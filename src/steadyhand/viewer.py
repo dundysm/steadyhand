@@ -459,7 +459,7 @@ function drawMarks() {
 }
 
 // ---- words for the current command
-const names = {pick_up_tip: "pick up tips", aspirate: "aspirate", dispense: "dispense", drop_tip: "drop tips"};
+const names = {pick_up_tip: "pick up tips", aspirate: "aspirate", dispense: "dispense", drop_tip: "drop tips", move_to: "move tips"};
 function describe(index) {
   if (index >= N) return "<b>End of the run.</b>";
   const command = D.commands[index], channels = command.channels;
