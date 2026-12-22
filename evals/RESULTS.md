@@ -12,18 +12,18 @@ between runs.
 The rest of the same library (commit 2f447c9), run on 22 Dec 2026 the same way as the pilot below. The
 793 protocols outside the pilot had no part in the rules when they were first run.
 
-| 793 outside the pilot | first run (5849249) | after fixes (a7d5e85) | 0.46.0 (1f22200) |
-|---|---|---|---|
-| Clean | 364 | 412 | 426 |
-| Findings | 315 | 288 | 274 |
-| Followed in part | 79 | 58 | 58 |
-| Opentrons' analysis objects | 35 | 35 | 35 |
+| 793 outside the pilot | first run (5849249) | after fixes (a7d5e85) | 0.46.0 (1f22200) | partial pick-up (0688250) |
+|---|---|---|---|---|
+| Clean | 364 | 412 | 426 | 444 |
+| Findings | 315 | 288 | 274 | 288 |
+| Followed in part | 79 | 58 | 58 | 26 |
+| Opentrons' analysis objects | 35 | 35 | 35 | 35 |
 
-All 833 on 0.46.0: 453 clean, 284 with findings, 60 followed in part, 36 objected to. None crashed
-or ran out of time.
+All 833 with partial tip pick-up: 472 clean, 298 with findings, 27 followed in part, 36 objected to. On
+0.46.0 it was 453, 284, 60 and 36. None crashed or ran out of time.
 
 - **The first column is the outside test, and its findings include false alarms.** The fixes came from
-  reading these same protocols, so the other two are not outside tests. The fixes in the second: labware swapped
+  reading these same protocols, so the others are not outside tests. The fixes in the second: labware swapped
   into a slot was drawn inside what stood there, liquid in tapered wells was guessed too high, racks for
   parking tips were taken to be full, and rows 8.9 mm apart failed a spacing check.
 - **About half of the findings are real.** Of 24 drawn at random and read against the source, 13 have a
@@ -35,13 +35,16 @@ or ran out of time.
 - **Fixed in 0.46.0, after the 24 were read:** small draws that are thrown away or put straight back,
   pauses that ask for a named well to be refilled or the waste emptied, and washes thrown into a plain
   well. 21 protocols went from findings to clean and 6 the other way. The 24 were drawn before this,
-  so what share of the 274 is real has not been measured.
+  so what share of the later findings is real has not been measured.
 - **Known and not fixed:** those 6 fail where a last draw asks for more than is left in the well, which
   a volume worked out for the well used to hide. In at least two it looks like a way to get everything
   out, and would be better as a note. They are `00f7b1_part5`, `090c2e`, `18d6a1`, `6f4e2c`,
   `dynabeads_plate_prep_1` and `onsite-circlelabs`. A pause that asks for a new plate is not acted on.
-- **Followed in part:** 51 of the 60 stop where 8 channels reach a place that does not take all 8, 34 of
-  them picking up part of a column of tips. 6 stop at tip tracking and 3 at a plate joined to its adapter.
+- **Partial tip pick-up:** 33 of the 60 that 0.46.0 followed in part are now followed to the end, 19 of
+  them clean and 14 with findings. No other protocol changed its result. The 14 have not been read
+  against the source.
+- **Still followed in part, 27:** 17 send 8 channels to labware that does not take them, 7 go to a place
+  where the replay has no tip left, and 3 go to a plate joined to its adapter.
 
 **What this does not show.** The 24 were read once, by the assistant that wrote the checks. Two protocols
 that went from clean to findings after the fixes, `979d28` and
