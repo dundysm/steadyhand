@@ -8,6 +8,8 @@ does the same, with every parameter at its default, analyses the protocol with O
 software and rehearses the commands that come back. One JSON file per protocol goes to the
 output folder, and `summary.json` counts them.
 
+`--sample N` takes N protocols at random, the same ones every time.
+
 Analysing a protocol runs its Python. Run this only where running other people's code is
 acceptable: a container or a machine with nothing on it you would mind losing.
 """
@@ -17,6 +19,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import random
 import subprocess
 import sys
 import time
@@ -108,6 +111,7 @@ def main() -> int:
   parser.add_argument("out", help="folder for the results")
   parser.add_argument("--jobs", type=int, default=4)
   parser.add_argument("--only", type=int, default=0, help="the first N protocols only")
+  parser.add_argument("--sample", type=int, default=0, help="N protocols drawn at random, the same ones every time")
   parser.add_argument("--timeout", type=float, default=1200.0, help="seconds allowed for one protocol")
   parser.add_argument("--one", help=argparse.SUPPRESS)
   args = parser.parse_args()
@@ -120,6 +124,8 @@ def main() -> int:
   folders = sorted(p for p in (Path(args.library) / "protocols").iterdir() if p.is_dir())
   if args.only:
     folders = folders[: args.only]
+  if args.sample:
+    folders = sorted(random.Random(7).sample(folders, min(args.sample, len(folders))))
 
   def run(folder: Path) -> None:
     done = out / "results" / f"{folder.name}.json"

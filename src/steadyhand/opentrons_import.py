@@ -31,7 +31,7 @@ from typing import Any, Dict, List, NamedTuple, Optional, Sequence, Tuple
 
 from .opentrons_robots import FLEX, OT2, OT2_SIMULATOR, Profile, _definitions
 from .record import RecordingBackend, Step
-from .replay import Rehearsal, rehearse
+from .replay import Rehearsal, is_waste, rehearse
 
 WASTE = "waste"  # the stand-in for the trash in the replay: a reservoir beside the deck
 WASTE_TYPE = "nest_1_reservoir_195ml"
@@ -61,7 +61,15 @@ _STOPS = {
   "moveLabware", "moveLid", "configureNozzleLayout", "flexStacker/retrieve", "flexStacker/store", "flexStacker/fill",
   "flexStacker/empty",
 }  # fmt: skip
+FIXED_TRASH = "fixedTrash"  # the OT-2's own trash, which older protocols use without loading it
+KEPT = "steadyhandHeights"  # set in an analysis made here: the heights of an older protocol are the real ones
 _STOPS_UNDER = ("robot/", "unsafe/")  # moves the arm or the plunger past the checks the other commands go through
+
+
+# What a person writes on purpose is said in the notes and does not fail the run.
+TOUCH = 1.0  # mm a tip may press into the side of a well on a `move_to`: how protocols knock off a drop
+GRAZE = 0.25  # mm it may on a draw or delivery; the width of a tip is nominal, no better known than this
+DROPPED_FROM = 10.0  # mm above the rim a delivery may be made from, to keep the tip clean
 
 
 class ImportFailed(RuntimeError):
@@ -92,7 +100,8 @@ class Spot(NamedTuple):
 
 @dataclass(frozen=True)
 class Act:
-  kind: str  # "pick_up", "visit" (a tip sent into a well with nothing drawn), "aspirate", "dispense", "drop", "return"
+  kind: str  # "pick_up", "visit" (a tip sent into a well with nothing drawn), "aspirate", "dispense", "drop", "return",
+  # "refill" (a person puts a full rack where an emptied one stood)
   mount: str
   labware: str = ""
   wells: Tuple[str, ...] = ()
@@ -220,8 +229,8 @@ def analyse(path: Path, labware: Sequence[Path] = (), timeout: float = 900.0) ->
     raise ImportFailed(f"{path} does not exist")
   for python, where in interpreters:
     with tempfile.TemporaryDirectory() as folder:
-      out = Path(folder) / "analysis.json"
-      command = [python, "-m", "opentrons.cli", "analyze", "--json-output", str(out), str(path), *map(str, labware)]
+      out, kept = Path(folder) / "analysis.json", Path(folder) / "kept"
+      command = [python, str(Path(__file__).with_name("_analyse.py")), str(kept), "analyze", "--json-output", str(out), str(path), *map(str, labware)]
       try:
         ran = subprocess.run(command, capture_output=True, text=True, timeout=timeout, cwd=folder)
       except subprocess.TimeoutExpired:
@@ -230,7 +239,9 @@ def analyse(path: Path, labware: Sequence[Path] = (), timeout: float = 900.0) ->
         version = subprocess.run(
           [python, "-c", "import opentrons; print(opentrons.__version__)"], capture_output=True, text=True, cwd=folder
         ).stdout.strip()
-        return json.loads(out.read_text()), f"opentrons {version}" if version else where
+        doc = json.loads(out.read_text())
+        doc[KEPT] = kept.exists()
+        return doc, f"opentrons {version}" if version else where
       said = (ran.stderr or ran.stdout).strip().splitlines()[-1] if (ran.stderr or ran.stdout).strip() else ""
       if "OT-2" not in said:
         break
@@ -327,6 +338,13 @@ def read(
   for error in doc.get("errors") or []:
     detail = error.get("detail") or error.get("errorType") or "an error with no description"
     result.errors.append(str(detail).strip().splitlines()[-1][:300])
+
+  # Before API 2.14, Opentrons' own analysis says every draw and delivery was at the top of its well.
+  version = re.match(r"(\d+)\.(\d+)", api)
+  heights_lost = bool(version) and (int(version[1]), int(version[2])) < (2, 14) and not doc.get(KEPT)
+  used: Dict[str, Dict[str, int]] = {}  # tip rack -> the tips gone from it, and how many pauses there had been
+  stops_for_a_person = 0
+  refills: Counter = Counter()
 
   by_id: Dict[str, Placed] = {}
   modules: Dict[str, Tuple[str, str]] = {}  # module id -> (model, slot)
@@ -427,6 +445,17 @@ def read(
       continue
     if result.stopped:
       continue
+    if kind == "custom":  # what an older protocol did that has no command of its own
+      if "steadyhandMoveTo" in params:
+        params = params["steadyhandMoveTo"]
+        if params.get("labwareId") in by_id:
+          kind = "moveToWell"
+        else:
+          state.get(params["pipetteId"], {})["at"] = None
+          continue
+      elif params.get("legacyCommandType") in ("command.ASPIRATE", "command.DISPENSE"):
+        stop(number, f"command {number} draws or delivers at a place that is no well ({params.get('legacyCommandText', '')})")
+        continue
     if kind in _ELSEWHERE:  # the tip leaves whatever well it was in
       for held in state.values() if kind == "home" else [state.get(params.get("pipetteId", ""), {})]:
         held["at"] = None
@@ -435,6 +464,7 @@ def read(
       continue
     if kind in ("waitForDuration", "waitForResume", "delay", "pause"):
       passed["waits and pauses"] += 1
+      stops_for_a_person += kind in ("waitForResume", "pause")
       continue
     if kind in _STOPS or kind.startswith(_STOPS_UNDER):
       stop(number, f"command {number} is {kind}, which the replay does not follow yet")
@@ -469,6 +499,13 @@ def read(
       found = target()
       if found:
         item, well, reached = found
+        gone = used.setdefault(item.name, {})
+        if any(gone.get(tip, stops_for_a_person) < stops_for_a_person for tip in reached):
+          # Used, and the run has stopped for a person since: that is when racks are swapped.
+          result.acts.append(Act("refill", mount, item.name, command=number))
+          refills[item.name] += 1
+          gone.clear()
+        gone.update(dict.fromkeys(reached, stops_for_a_person))
         result.acts.append(Act("pick_up", mount, item.name, reached, command=number))
         held.update(tip=True, liquid=0.0, air=0.0, at=None)
       continue
@@ -477,6 +514,8 @@ def read(
       if item is not None and item.tips:
         reached = _wells_reached(item.body, str(params.get("wellName", "")), channels)
         result.acts.append(Act("return", mount, item.name, reached or (), command=number))
+        for tip in reached or ():
+          used.get(item.name, {}).pop(tip, None)
       else:
         result.acts.append(Act("drop", mount, command=number))
       held.update(tip=False, liquid=0.0, air=0.0, at=None)
@@ -496,13 +535,23 @@ def read(
             )
       continue
     if kind in ("aspirate", "dispense", "blowout", "blowOut", "aspirateWhileTracking", "dispenseWhileTracking"):
-      found = target()
-      if not found:
+      if heights_lost:
+        stop(
+          number,
+          f"this analysis does not say how high the tips were: Opentrons leaves that out for API {api}. "
+          "Rehearse the .py file instead",
+        )
         continue
-      item, well, reached = found
+      if params.get("labwareId") == FIXED_TRASH and FIXED_TRASH not in by_id:
+        found = None
+      else:
+        found = target()
+        if not found:
+          continue
+      item, well, reached = found or (None, "", ())
       # A tip that follows the liquid is taken at the lowest place it goes: where a draw ends, where a delivery starts.
       where = {"aspirateWhileTracking": "trackToLocation", "dispenseWhileTracking": "trackFromLocation"}.get(kind, "wellLocation")
-      held["at"] = spot(params.get(where) or {}, item, well, reached)
+      held["at"] = spot(params.get(where) or {}, item, well, reached) if item else None
     elif kind in ("aspirateInPlace", "dispenseInPlace", "blowOutInPlace", "airGapInPlace"):
       pass  # wherever the tip already is; `at` is None over the trash
     else:  # a pipette did something this does not know: what its tips hold from here on is a guess
@@ -553,6 +602,11 @@ def read(
   if any(a.labware == WASTE for a in result.acts):
     result.notes.append(
       "liquid sent into the trash is shown going to a waste reservoir that stands beside the deck in the replay"
+    )
+  if refills:
+    result.notes.append(
+      "tips were taken again from a rack already used, after a pause; the replay has a person put a full rack there: "
+      + ", ".join(f"{name}{f' {n} times' if n > 1 else ''}" for name, n in sorted(refills.items()))
     )
   on_things = sorted({f"{item.name} on {item.on}" for item in result.labware.values() if item.on})
   if on_things:
@@ -605,12 +659,26 @@ def _slot(profile: Profile, slot: str) -> str:
   return slot if slot[0] in "ABCD" and slot[1] in "1234" else "A1"
 
 
+def _removals(acts: Sequence[Act]) -> List[bool]:
+  """For every action, whether it is a draw whose liquid is thrown away: the next delivery is to waste."""
+  goes: Dict[str, bool] = {}
+  found = [False] * len(acts)
+  for index in range(len(acts) - 1, -1, -1):
+    act = acts[index]
+    if act.kind == "dispense":
+      goes[act.mount] = is_waste(act.labware) or act.labware == WASTE
+    elif act.kind == "aspirate":
+      found[index] = goes.get(act.mount, False)
+  return found
+
+
 def follow_liquid(imported: Imported, deck) -> None:
   """Follow every well's volume through the run, and say where the numbers do not add up.
 
   A well the protocol declares no liquid for and then draws from is given the least that keeps
   every draw under the liquid at the height the protocol draws from. A well it does declare is
-  held to what was declared.
+  held to what was declared. A draw that is thrown away may ask for more than there is, once the
+  run has put liquid in the well: supernatants are taken off that way, to leave nothing behind.
   """
   from .scene import liquid_height, liquid_volume
 
@@ -620,14 +688,21 @@ def follow_liquid(imported: Imported, deck) -> None:
   # What each undeclared well needs: at every draw, what has left it so far, and what must stand under the tip.
   net: Dict[Tuple[str, str], float] = {}
   need: Dict[Tuple[str, str], float] = {}
-  drawn = set()
-  for act in imported.acts:
+  drawn, filled = set(), set()
+  removals = _removals(imported.acts)
+  for act, removal in zip(imported.acts, removals):
     if act.kind not in ("aspirate", "dispense") or act.labware == WASTE:
       continue
     for well in act.wells:
       key = (act.labware, well)
       if act.kind == "dispense":
         net[key] = net.get(key, 0.0) + act.volume
+        filled.add(key)
+        continue
+      if removal and key in filled:  # it takes what there is, and what stands under the tip stays
+        there = need.get(key, 0.0) + net[key]
+        under = liquid_volume(container(*key), max(act.height, 0.0)) if not act.surface else 0.0
+        net[key] -= min(act.volume, max(0.0, there - under))
         continue
       drawn.add(key)
       net[key] = net.get(key, 0.0) - act.volume
@@ -643,7 +718,7 @@ def follow_liquid(imported: Imported, deck) -> None:
 
   held = {key: volume for key, volume in imported.assumed.items()}
   held.update(imported.declared)
-  over, dry, full = set(), set(), set()
+  over, dry, full, filled = set(), set(), set(), set()
   for key, volume in sorted(held.items()):
     capacity = float(imported.labware[key[0]].body["wells"][key[1]]["totalLiquidVolume"])
     if volume > capacity * 1.005 and key not in full:
@@ -651,7 +726,7 @@ def follow_liquid(imported: Imported, deck) -> None:
       what = "is declared to hold" if key in imported.declared else "would have to start with"
       imported.problems.append(f"{key[0]}/{key[1]} {what} {volume:,.1f} uL, and the well holds {capacity:,.0f} uL")
   resolved: List[Act] = []
-  for act in imported.acts:
+  for act, removal in zip(imported.acts, removals):
     if act.kind not in ("aspirate", "dispense", "visit") or act.labware == WASTE:
       resolved.append(act)
       continue
@@ -665,7 +740,9 @@ def follow_liquid(imported: Imported, deck) -> None:
         tall = max(0.1, liquid_height(container(*key), max(before + moved, 0.0)) + act.height)
       if act.kind == "visit":
         continue
-      if act.kind == "aspirate":
+      if act.kind == "aspirate" and removal and key in filled:
+        held[key] = before - min(share, max(0.0, before - liquid_volume(container(*key), max(tall, 0.0))))
+      elif act.kind == "aspirate":
         if share > before + 1e-6 and key not in dry:
           dry.add(key)
           imported.problems.append(
@@ -675,6 +752,7 @@ def follow_liquid(imported: Imported, deck) -> None:
       else:
         capacity = float(imported.labware[key[0]].body["wells"][key[1]]["totalLiquidVolume"])
         held[key] = before + share
+        filled.add(key)
         if held[key] > capacity * 1.005 and key not in over and key not in full:
           over.add(key)
           imported.problems.append(
@@ -714,6 +792,9 @@ async def record(imported: Imported, deck) -> List[Step]:
             await handler.discard_tips(use_channels=use)
             continue
           resource = deck.get_resource(act.labware)
+          if act.kind == "refill":
+            resource.fill()
+            continue
           items = [resource.get_item(well) for well in act.wells]
           if act.kind == "pick_up":
             await handler.pick_up_tips(items, use_channels=use)
@@ -765,7 +846,36 @@ async def rehearse_imported(imported: Imported, **options) -> Rehearsal:
     item.tracker.set_liquids([(None, kept)] if kept > 1e-9 else [])
   options.setdefault("traverse_z", tallest(imported) + CLEARANCE)
   options.setdefault("start_volumes", imported.start_volumes())
-  return rehearse(deck, steps, **options)
+  options.setdefault("leftovers", True)
+  return _on_purpose(imported, rehearse(deck, steps, **options))
+
+
+def _on_purpose(imported: Imported, result: Rehearsal) -> Rehearsal:
+  """Take out of the failures what protocols do deliberately, and say it in the notes instead."""
+  touches = [
+    c for c in result.collisions
+    if c.part == "tip" and "/wall" in c.geom and c.depth <= (TOUCH if c.kind == "move_to" else GRAZE)
+  ]  # fmt: skip
+  dropped = [i for i in result.liquid if i.kind == "outside" and i.action == "dispense" and i.gap <= DROPPED_FROM]
+  if touches:
+    where = Counter(c.resource for c in touches)
+    imported.notes.append(
+      f"tips that touch the side of a well, by {max(c.depth for c in touches):.2g} mm at most: "
+      + ", ".join(f"{n} in {name}" for name, n in sorted(where.items()))
+    )
+  if dropped:
+    where = Counter(i.resource.rsplit("_well_", 1)[0] for i in dropped)
+    imported.notes.append(
+      f"deliveries dropped from above the rim, from {max(i.gap for i in dropped):g} mm at most: "
+      + ", ".join(f"{n} in {name}" for name, n in sorted(where.items()))
+    )
+  if touches or dropped:
+    result = replace(
+      result,
+      collisions=[c for c in result.collisions if c not in touches],
+      liquid=[i for i in result.liquid if i not in dropped],
+    )
+  return result
 
 
 def load(path: Path, labware: Sequence[Path] = ()) -> Imported:

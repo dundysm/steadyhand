@@ -7,6 +7,37 @@ All runs are on 13 to 16 Nov 2026 with Claude models. The first nine sections an
 was not tuned on. Of the rest, the latest is the one that counts: the guide and the checks changed
 between runs.
 
+## Other people's protocols: a pilot of 40 from Opentrons' library
+
+`steadyhand rehearse my_protocol.py` had only been run on protocols of its own. This is 40 of the 833
+folders in [Opentrons' public library](https://github.com/Opentrons/Protocols) (commit 2f447c9), drawn
+at random and listed in [library/pilot.txt](library/pilot.txt), each with its parameters at their
+defaults, run on 22 Dec 2026 with [library/run.py](library/run.py) and opentrons 9.0.0.
+
+| | first run | heights put back | final |
+|---|---|---|---|
+| Clean | 32 | 18 | 24 |
+| Findings | 0 | 19 | 13 |
+| Followed in part | 7 | 2 | 2 |
+| Opentrons' analysis objects | 1 | 1 | 1 |
+
+- **The first run was worth nothing.** For protocols written for API 2.13 or before, Opentrons' analysis
+  reports every draw at the top of its well. steadyhand took those for air gaps, checked nothing and
+  said clean, for 31 of the 32. 817 of the 834 API levels declared in the library are that old. The real heights are now put back.
+- **Then six findings were false alarms**, read against the source: wells emptied to waste by more than
+  they hold, a `move_to` that touches a wall on purpose, and deliveries from 5 mm above the rim.
+  These are notes now.
+- **Findings that stand when read against the source**, for example: `029f5b` delivers at
+  `d.bottom(z=-8)`, 8 mm under the floor of the wells its labware file describes; `022548` moves an
+  8-channel head 5.55 mm sideways in a trough with about 4 mm to spare, and draws 2.3 uL with a P300;
+  `pcr_prep_part_2` draws 2 uL with a P300, 12 times.
+
+**What this does not show.** The rules were changed on these same 40, so the last column is not an
+outside test; the rest of the library is. Not all 13 findings were read to the end: those that say a well would
+overflow rest on the start volume steadyhand worked out, since none of the 40 declares its liquid, and `74312c`
+and `010d6c` may only have a wrong capacity in a custom labware file. Clean means nothing was found,
+not that the protocol is right. No robot ran any of them.
+
 ## An eighteenth set, from five makers: eight manuals drafted five ways (0.44.0)
 
 Set 17 was all from one maker. This one is eight manuals from five (Promega, Thermo Fisher,

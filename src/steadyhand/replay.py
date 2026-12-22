@@ -356,6 +356,7 @@ def rehearse(
   min_channel_pitch: Optional[float] = 9.0,
   profile: TipProfile = TipProfile(),
   on_sample: Optional[Callable[[mujoco.MjModel, mujoco.MjData, List[Step], str], None]] = None,
+  leftovers: bool = False,
 ) -> Rehearsal:
   """Replay `steps` over the resource tree under `root` and report collisions.
 
@@ -376,6 +377,8 @@ def rehearse(
     on_sample: called after every collision check with the model, its data, the steps being
       replayed together and the phase ("travel", "descend" or "ascend"). Use it to draw frames
       or to log.
+    leftovers: a draw that is thrown away leaves what stands under the tip in the well, instead of
+      being counted in full. For protocols that take off more than a well holds on purpose.
   """
   steps = list(steps)
   model, xml, boxes, homes, tips = build_model(root, steps, profile, traverse_z)
@@ -548,7 +551,7 @@ def rehearse(
     scene_xml=xml,
     layout=layout(root),
     traverse_z=traverse_z,
-    liquid=liquid_issues(root, steps, start_volumes),
+    liquid=liquid_issues(root, steps, start_volumes, leftovers),
   )
 
 
@@ -562,7 +565,7 @@ def is_waste(resource: str) -> bool:
 
 
 def liquid_issues(
-  root: Resource, steps: Sequence[Step], start_volumes: Optional[Dict[str, float]] = None
+  root: Resource, steps: Sequence[Step], start_volumes: Optional[Dict[str, float]] = None, leftovers: bool = False
 ) -> List[LiquidIssue]:
   """Where each aspirate and dispense leaves the tip relative to the liquid and the rim.
 
@@ -660,6 +663,9 @@ def liquid_issues(
           air = volume - reached
           # Under a hundredth of the draw is less than a pipette can be held to: said, not failed.
           issue("short" if air > SHORT_ALLOWED * volume else "nearly_all", end - after, sure, air)
-    held[s.resource] = before - volume if s.kind == "aspirate" else before + volume
+    if leftovers and s.kind == "aspirate" and thrown_away.get(s.index, False):
+      held[s.resource] = max(before - volume, min(before, liquid_volume(container, max(0.0, end - floor))))
+    else:
+      held[s.resource] = before - volume if s.kind == "aspirate" else before + volume
     emptying[s.resource] = s.kind == "aspirate" and thrown_away.get(s.index, False)
   return issues

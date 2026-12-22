@@ -77,6 +77,15 @@ A well the protocol does declare is held to what it declares.
 - **The trash.** Liquid dispensed or blown out into the trash goes to a waste reservoir that
   stands beside the deck in the replay. Labware the protocol itself names waste or trash is
   treated as waste too, so a draw that ends there is a removal and may empty a well.
+- **Older protocols.** For API 2.13 and before, Opentrons' analysis reports every draw and delivery at
+  the top of its well, wherever the tip really goes. steadyhand runs that analysis itself and puts
+  the real heights back. A saved analysis of such a protocol does not have them, so it is stopped at
+  the first draw: rehearse the `.py`.
+- **Refilled racks.** Tips taken again from a used rack after a pause are taken as a rack a person has
+  swapped, and the report says so. Without a pause it is a tip that is not there.
+- **What is done on purpose** is noted, not failed: taking more off a well than it holds on the way to
+  waste, a `move_to` that touches the side of a well by up to 1 mm, and a delivery from up to 10 mm above the
+  rim. On a draw or a delivery the side may be grazed by 0.25 mm, as a tip's width is nominal.
 - **Eight channels** reach a column of an 8-row plate, every other row of a 384-well plate, or
   one trough well together.
 - **Custom labware.** Pass the definitions with `--labware`, a file or a folder, as many times

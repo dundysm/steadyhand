@@ -226,6 +226,63 @@ def test_labware_loaded_after_the_replay_stopped_is_not_put_on_top_of_what_stood
   assert "later" not in imported.labware and not result.collisions
 
 
+PICK = at("pickUpTip", "tips", "A1", origin="top", z=0.0)
+
+
+def test_an_older_analysis_with_no_real_heights_in_it_is_stopped_and_not_called_clean():
+  doc = analysis(liquid("trough", {"A1": 5000.0}), PICK, *FILL)
+  doc["config"]["apiVersion"] = [2, 13]
+  imported = oi.read(doc)
+  assert not imported.ok and "does not say how high the tips were" in imported.stopped and ".py" in imported.stopped
+  assert oi.read({**doc, oi.KEPT: True}).ok  # made here, with the heights put back
+
+
+def test_the_trash_an_older_ot2_protocol_never_loads_is_the_trash():
+  imported, result = rehearsed(analysis(
+    liquid("trough", {"A1": 5000.0}), PICK, FILL[0], at("dispense", "fixedTrash", "A1", 100.0), at("dropTip", "fixedTrash", "A1"),
+  ))  # fmt: skip
+  assert imported.ok and result.ok, (imported.report(), result.report())
+  assert [a.labware for a in imported.acts if a.kind == "dispense"] == ["waste"]
+
+
+def test_a_used_rack_is_full_again_after_a_pause_for_a_person_and_not_without_one():
+  pause = {"commandType": "waitForResume", "params": {}, "result": {}}
+  start = (liquid("trough", {"A1": 5000.0}), PICK, *FILL, here("dropTipInPlace"))
+  again = (PICK, *FILL, here("dropTipInPlace"))
+  imported, result = rehearsed(analysis(*start, pause, *again))
+  assert imported.ok and result.ok and any("full rack" in note for note in imported.notes), imported.report()
+  imported, _ = rehearsed(analysis(*start, *again))
+  assert not imported.ok and "tip" in imported.stopped
+
+
+def test_taking_off_more_than_a_well_holds_is_fine_on_the_way_to_waste_and_nowhere_else():
+  def run(target):
+    return rehearsed(analysis(
+      labware("bin", "nest_1_reservoir_195ml", "5", "Liquid Waste"), liquid("trough", {"A1": 5000.0}), PICK, *FILL,
+      at("aspirate", "plate", "A1", 150.0, z=0.5), at("dispense", target, "A1", 150.0, origin="top", z=-2.0),
+      at("aspirate", "trough", "A1", 100.0), at("dispense", "plate", "A1", 100.0), here("dropTipInPlace"),
+    ))  # fmt: skip
+
+  imported, result = run("bin")
+  assert imported.ok and result.ok and not imported.assumed, (imported.report(), result.report())
+  assert 100.0 < imported.final[("assay_plate", "A1")] < 130.0  # what stood under the tip, and the second 100 uL
+  imported, _ = run("trough")
+  assert imported.assumed[("assay_plate", "A1")] > 50.0  # kept liquid has to come from somewhere
+
+
+def test_a_side_touch_and_a_drop_from_above_the_rim_are_noted_and_a_hard_push_or_a_great_height_still_fail():
+  def run(x, z):
+    return rehearsed(analysis(
+      liquid("trough", {"A1": 5000.0}), PICK, FILL[0], at("dispense", "plate", "A1", 100.0, origin="top", z=z),
+      moved(at("moveToWell", "plate", "A1", z=8.0), x=x), here("dropTipInPlace"),
+    ))  # fmt: skip
+
+  imported, result = run(3.0, 5.0)
+  assert imported.ok and result.ok, result.report()
+  assert any("touch the side" in note for note in imported.notes) and any("above the rim" in note for note in imported.notes)
+  assert run(4.5, 5.0)[1].collisions and run(0.0, 15.0)[1].liquid_failures
+
+
 def test_modules_waits_and_labware_the_protocol_calls_waste_are_reported_for_what_they_are():
   doc = analysis(
     {"commandType": "loadModule", "params": {"model": "temperatureModuleV2", "location": {"slotName": "3"}}, "result": {"moduleId": "temp"}},
@@ -323,3 +380,32 @@ def run(protocol: protocol_api.ProtocolContext):
   assert "problems: 3" in said and "which holds 0.0 uL then" in said and "to 400.0 uL" in said and "no less than 20 uL" in said
   report = json.loads((tmp_path / "out" / "report.json").read_text())
   assert report["import"]["assumed"] and not report["import"]["ok"]
+
+
+@pytest.mark.skipif(not os.environ.get(ot.OT2_SIMULATOR), reason="no Opentrons release that takes OT-2 files is set up")
+def test_a_protocol_for_an_older_api_is_followed_at_the_heights_it_was_written_with(tmp_path):
+  script = tmp_path / "older.py"
+  script.write_text('''from opentrons.types import Point
+
+metadata = {"protocolName": "older", "apiLevel": "2.13"}
+
+
+def run(ctx):
+    tips = ctx.load_labware("opentrons_96_tiprack_300ul", 4)
+    plate = ctx.load_labware("corning_96_wellplate_360ul_flat", 1, "assay plate")
+    trough = ctx.load_labware("nest_12_reservoir_15ml", 2, "reagents")
+    pipette = ctx.load_instrument("p300_single_gen2", "left", tip_racks=[tips])
+    pipette.pick_up_tip()
+    pipette.aspirate(100, trough["A1"].bottom(2))
+    pipette.air_gap(20)
+    pipette.dispense(120, plate["A1"].bottom(3).move(Point(x=1)))
+    pipette.move_to(plate["A2"].bottom(-4))
+    pipette.blow_out(ctx.fixed_trash["A1"])
+    pipette.drop_tip()
+''')
+  imported = oi.load(script)
+  result = asyncio.run(oi.rehearse_imported(imported))
+  assert imported.ok, imported.report()
+  acts = [(a.kind, a.volume, round(a.height, 3), round(a.x, 3)) for a in imported.acts if a.wells and a.kind != "pick_up"]
+  assert acts == [("aspirate", 100.0, 2.0, 0.0), ("dispense", 100.0, 3.0, 1.0), ("visit", 0.0, -4.0, 0.0)]
+  assert any(c.kind == "move_to" and "floor" in c.geom for c in result.collisions)
