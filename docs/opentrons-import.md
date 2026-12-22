@@ -102,7 +102,13 @@ A well the protocol does declare is held to what it declares.
   waste, a `move_to` that touches the side of a well by up to 1 mm, or a draw or delivery aimed to one side that does, and a delivery from up to 10 mm above the
   rim. In the middle of a well the side may be grazed by 0.25 mm, as a tip's width is nominal.
 - **Eight channels** reach a column of an 8-row plate, every other row of a 384-well plate, or
-  one trough well together.
+  one trough well together. In other labware they reach whichever wells stand 9 mm apart under them.
+- **Partial tip pick-up on an 8-channel pipette**, both ways it is written: a `configure_nozzle_layout`,
+  and the older way of sending the back channel to the last rows of a rack. Tips come from the places
+  that still have one, and only those channels draw and deliver. The report says how often it happened.
+- **The empty channels** go along with the others and are checked for what they run into, as when the
+  labware in the slot in front is too tall. One that comes down on a tip in the rack in front, which it
+  would take too, is a problem. So is a full column from which the other pipette has taken a tip.
 - **Custom labware.** Pass the definitions with `--labware`, a file or a folder, as many times
   as needed. They go to Opentrons' analysis and to the replay.
 - **A saved analysis.** `steadyhand rehearse analysis.json` reads an analysis you already have,
@@ -115,11 +121,13 @@ A well the protocol does declare is held to what it declares.
 
 Said in the report, by name, every time:
 
-- **Moving labware, the 96-channel pipette and partial tip pick-up.** The replay follows the
+- **Moving labware and the 96-channel pipette.** The replay follows the
   commands up to the first of these, says which command stopped it, and the run is not called
   clean.
 - **Modules.** Labware on a heater-shaker, a temperature module, a thermocycler or an adapter is
   drawn at deck height. Module commands, waits and pauses are counted and passed over.
+- **How high the frame of a tip rack is.** The definitions give a rack's height with its tips in. An empty
+  channel over a rack is only said to hit it when it goes more than 1 mm lower than a channel taking a tip there.
 - **Commands steadyhand does not know**, and those that move the arm directly (`robot/...`), stop the
   replay the same way.
 - **Touch tip** is checked for depth only: the tip goes to that height in the middle of the well, not

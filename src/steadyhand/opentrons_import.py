@@ -18,6 +18,7 @@ Nothing here changes the protocol. What is not rehearsed is said by name: see `I
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 import subprocess
@@ -59,10 +60,11 @@ _ELSEWHERE = {
 
 # Commands the replay cannot follow and that change what comes after them: the run is not called clean past one.
 _STOPS = {
-  "moveLabware", "moveLid", "configureNozzleLayout", "flexStacker/retrieve", "flexStacker/store", "flexStacker/fill",
+  "moveLabware", "moveLid", "flexStacker/retrieve", "flexStacker/store", "flexStacker/fill",
   "flexStacker/empty",
 }  # fmt: skip
 FIXED_TRASH = "fixedTrash"  # the OT-2's own trash, which older protocols use without loading it
+ON_A_TIP = 3.0  # mm; a nozzle this close to the middle of a tip goes into it
 KEPT = "steadyhandHeights"  # set in an analysis made here: the heights of an older protocol are the real ones
 _STOPS_UNDER = ("robot/", "unsafe/")  # moves the arm or the plunger past the checks the other commands go through
 
@@ -99,6 +101,8 @@ class Spot(NamedTuple):
   x: float = 0.0
   y: float = 0.0
   surface: str = ""  # "now" or "end": the height counts from the liquid, before or after the volume moves
+  channels: Tuple[int, ...] = (0,)  # the pipette's channels that are used, one for each of the wells
+  aside: Tuple[float, ...] = (0.0,)  # mm each of them is to the back of the middle of its well
 
 
 @dataclass(frozen=True)
@@ -115,6 +119,8 @@ class Act:
   x: float = 0.0  # mm to the right of the middle of the well
   y: float = 0.0  # mm to the back of it
   surface: str = ""  # as in `Spot`; empty once `follow_liquid` has worked the height out
+  channels: Tuple[int, ...] = (0,)  # the pipette's channels that act, one for each of the wells; channel 0 is at the back
+  aside: Tuple[float, ...] = (0.0,)  # as in `Spot`
 
 
 @dataclass
@@ -304,22 +310,61 @@ def _least(pipette: str) -> float:
   return next((least for start, least in _LEAST if pipette.startswith(start)), 0.0)
 
 
-def _wells_reached(body: Dict[str, Any], well: str, channels: int) -> Optional[Tuple[str, ...]]:
-  """The wells an action at `well` reaches with this many channels; None when they do not fit the labware."""
-  if channels == 1:
-    return (well,)
+class Nozzles(NamedTuple):
+  """Which channels of a pipette may take tips, and which of them goes to the well a command names."""
+
+  active: Tuple[int, ...]
+  primary: int = 0
+
+
+def _nozzles(params: Dict[str, Any], channels: int) -> Nozzles:
+  """What a `configureNozzleLayout` command leaves in use on a pipette with one column of channels."""
+  layout = params.get("configurationParams") or {}
+  style = layout.get("style", "ALL")
+  row = lambda name: "ABCDEFGH".index(str(name)[0])  # noqa: E731
+  everything = tuple(range(channels))
+  if channels == 1 or style in ("ALL", "COLUMN"):
+    return Nozzles(everything)
+  primary = row(layout["primaryNozzle"])
+  if style != "QUADRANT":  # one nozzle, or a row, which is one nozzle here
+    return Nozzles((primary,), primary)
+  back, front = row(layout["backLeftNozzle"]), row(layout["frontRightNozzle"])
+  return Nozzles(tuple(range(back, front + 1)), primary)
+
+
+def _under(body: Dict[str, Any], well: str, channel: int, nozzles: Nozzles) -> Optional[Tuple[str, float]]:
+  """The well under a channel when the pipette is sent to `well`, and how far to its back the channel is, in mm."""
+  from .opentrons_scene import PITCH
+
   column = next((c for c in body["ordering"] if well in c), None)
   if column is None:
     return None
-  rows = len(column)
-  if rows == 1:
-    return (well,) * 8  # eight channels in one trough well
-  start = column.index(well)
-  stride = {8: 1, 16: 2}.get(rows)
-  if stride is None:
+  centre = sum(nozzles.active) / len(nozzles.active)
+  if len(column) == 1:
+    return well, (centre - channel) * PITCH  # every channel in one trough well
+  centred = "centerMultichannelOnWells" in (body["parameters"].get("quirks") or [])
+  stride = {8: 1, 16: 2}.get(len(column))
+  if stride and not centred:
+    row = column.index(well) + (channel - nozzles.primary) * stride
+    return (column[row], 0.0) if 0 <= row < len(column) else None
+  # Any other labware: whichever well stands where the channel comes down.
+  wells = body["wells"]
+  x, y = wells[well]["x"], wells[well]["y"] + ((centre if centred else nozzles.primary) - channel) * PITCH
+  for name, spec in wells.items():
+    wide, long = (spec["diameter"],) * 2 if spec.get("shape") == "circular" else (spec["xDimension"], spec["yDimension"])
+    if abs(spec["x"] - x) < wide / 2 and abs(spec["y"] - y) < long / 2:
+      return name, y - spec["y"] if abs(y - spec["y"]) > 1e-6 else 0.0
+  return None
+
+
+def _wells_reached(
+  body: Dict[str, Any], well: str, use: Sequence[int], nozzles: Nozzles
+) -> Optional[Tuple[Tuple[str, ...], Tuple[float, ...]]]:
+  """The wells the channels in `use` reach, and how far off the middle; None when one of them comes down beside every well."""
+  found = [_under(body, well, channel, nozzles) for channel in use]
+  if not found or any(one is None for one in found):
     return None
-  reached = column[start::stride][:8]
-  return tuple(reached) if len(reached) == 8 else None
+  return tuple(one[0] for one in found if one), tuple(one[1] for one in found if one)
 
 
 def read(
@@ -348,6 +393,10 @@ def read(
   version = re.match(r"(\d+)\.(\d+)", api)
   heights_lost = bool(version) and (int(version[1]), int(version[2])) < (2, 14) and not doc.get(KEPT)
   used: Dict[str, Dict[str, int]] = {}  # tip rack -> the tips gone from it, and how many pauses there had been
+  taker: Dict[Tuple[str, str], str] = {}  # a tip that is gone -> the pipette that took it
+  part: Counter = Counter()  # how many tips a pipette took when it took fewer than it has channels -> how often
+  told = set()
+  over_tips: List[Tuple[str, str]] = []  # a rack whose tips an empty channel comes down on, and how to say so
   stops_for_a_person = 0
   refills: Counter = Counter()
   fresh: Counter = Counter()
@@ -381,14 +430,49 @@ def read(
       return slot, f"{what} on {on}" if on else what
     return None
 
-  def spot(where: Dict[str, Any], item: Placed, well: str, reached: Tuple[str, ...]) -> Spot:
+  def spot(where: Dict[str, Any], item: Placed, well: str, reached, use: Tuple[int, ...]) -> Spot:
+    wells, aside = reached
     depth = float(item.body["wells"][well]["depth"])
     offset = where.get("offset") or {}
     x, y, z = (float(offset.get(axis, 0.0) or 0.0) for axis in "xyz")
     origin = where.get("origin", "top")
     if origin == "meniscus":  # worked out against the liquid once that has been followed
-      return Spot(item, reached, z, x, y, "end" if where.get("volumeOffset") == "operationVolume" else "now")
-    return Spot(item, reached, {"bottom": 0.0, "center": depth / 2}.get(origin, depth) + z, x, y)
+      return Spot(item, wells, z, x, y, "end" if where.get("volumeOffset") == "operationVolume" else "now", use, aside)
+    return Spot(item, wells, {"bottom": 0.0, "center": depth / 2}.get(origin, depth) + z, x, y, "", use, aside)
+
+  def taken_along(number: int, item: Placed, well: str, use: Sequence[int], channels: int, nozzles: Nozzles) -> None:
+    """Say so when a channel that is to stay empty comes down on a tip, in this rack or in the one beside it."""
+    from .opentrons_scene import PITCH, slot_origin
+
+    def top(rack: Placed, name: str) -> float:
+      return float(rack.body["wells"][name]["z"]) + float(rack.body["wells"][name]["depth"])
+
+    def corner(rack: Placed) -> Tuple[float, float]:
+      return slot_origin(profile, _slot(profile, rack.slot))
+
+    if item.beside:
+      return
+    (left, front), start = corner(item), item.body["wells"][well]
+    lowest = top(item, well) - float(item.body["parameters"].get("tipOverlap", 0.0))  # where the nozzles stop
+    for rack in by_id.values():
+      if not rack.tips or rack.beside or (item.name, rack.name) in told:
+        continue
+      gone, (rack_x, rack_y) = used.get(rack.name, {}), corner(rack)
+      hit = [
+        name
+        for channel in range(channels) if channel not in use
+        for name, spec in rack.body["wells"].items()
+        if name not in gone and top(rack, name) > lowest
+        and math.dist(
+          (left + start["x"], front + start["y"] + (nozzles.primary - channel) * PITCH), (rack_x + spec["x"], rack_y + spec["y"])
+        ) < ON_A_TIP
+      ]  # fmt: skip
+      if hit:
+        told.add((item.name, rack.name))
+        over_tips.append((
+          rack.name, f"command {number} takes {len(use)} tip{'s' if len(use) > 1 else ''} at {item.name}/{well} with {channels} channels, and "
+          f"{len(hit)} of the empty ones come{'s' if len(hit) == 1 else ''} down on tips still in {rack.name} ({', '.join(hit)})",
+        ))  # fmt: skip
 
   for number, command in enumerate(commands, start=1):
     kind = command.get("commandType", "?")
@@ -404,7 +488,7 @@ def read(
       channels = _channels(str(params.get("pipetteName", "")))
       pipettes[made.get("pipetteId", "")] = (str(params.get("mount", "left")), str(params.get("pipetteName", "")), channels)
       result.pipettes[str(params.get("mount", "left"))] = (str(params.get("pipetteName", "")), channels)
-      state[made.get("pipetteId", "")] = {"tip": False, "liquid": 0.0, "air": 0.0, "at": None}
+      state[made.get("pipetteId", "")] = {"tip": False, "liquid": 0.0, "air": 0.0, "at": None, "on": tuple(range(channels)), "nozzles": Nozzles(tuple(range(channels)))}  # fmt: skip
       continue
     if kind == "loadLabware":
       if result.stopped:  # nothing followed uses it, and it may stand where something else was taken from
@@ -491,62 +575,91 @@ def read(
     if channels == 96:
       stop(number, f"command {number} uses the 96-channel {pipette}, which the replay does not follow yet")
       continue
+    if kind == "configureNozzleLayout":
+      held["nozzles"] = _nozzles(params, channels)
+      held["on"] = held["nozzles"].active
+      continue
 
-    def target() -> Optional[Tuple[Placed, str, Tuple[str, ...]]]:
+    def target() -> Optional[Tuple[Placed, str, Tuple[Tuple[str, ...], Tuple[float, ...]]]]:
       item = by_id.get(params.get("labwareId", ""))
       well = str(params.get("wellName", ""))
       if item is None or well not in item.body["wells"]:
         what = adapters.get(params.get("labwareId", ""), ("labware that was not loaded",))[0]
         stop(number, f"command {number} ({kind}) goes to {what}, which is not on the deck the replay built")
         return None
-      reached = _wells_reached(item.body, well, channels)
+      reached = _wells_reached(item.body, well, held["on"], held["nozzles"])
       if reached is None:
-        stop(number, f"command {number} ({kind}) sends {channels} channels to {item.name}/{well}, where they do not fit")
+        tips = f"{len(held['on'])} of its {channels} channels" if len(held["on"]) < channels else f"{channels} channels"
+        stop(number, f"command {number} ({kind}) sends {tips} to {item.name}/{well}, where they do not fit")
         return None
       return item, well, reached
 
     if kind == "pickUpTip":
+      nozzles = held["nozzles"]
+      held["on"] = (nozzles.primary,)
       found = target()
       if found:
-        item, well, reached = found
+        item, well, _ = found
         gone = used.setdefault(item.name, {})
-        if any(gone.get(tip, stops_for_a_person) < stops_for_a_person for tip in reached):
+        # A channel past the edge of the rack, or over a place whose tip is gone, comes away with nothing.
+        under = {c: spot_[0] for c in nozzles.active if (spot_ := _under(item.body, well, c, nozzles))}
+        by_another = [tip for tip in under.values() if tip in gone and taker.get((item.name, tip)) != mount]
+        swapped = [well, *(by_another if len(under) == len(nozzles.active) else ())]
+        if any(gone.get(tip, stops_for_a_person) < stops_for_a_person for tip in swapped):
           # Used, and the run has stopped for a person since: that is when racks are swapped.
           result.acts.append(Act("refill", mount, item.name, command=number))
           refills[item.name] += 1
           gone.clear()
+          by_another = []
+        use = tuple(c for c, tip in under.items() if tip not in gone)
+        if well in gone:  # there is no tip where the protocol names one; the replay stops there and says so
+          use = tuple(under)
+        if by_another and well not in gone and len(under) == len(nozzles.active):
+          result.problems.append(
+            f"command {number} sends {len(under)} channels for tips at {item.name}/{well}, and the other pipette has taken "
+            f"{', '.join(by_another)}"
+          )
+        elif len(use) < channels:
+          part[len(use)] += 1
+          taken_along(number, item, well, use, channels, nozzles)
+        reached = tuple(under[c] for c in use)
         gone.update(dict.fromkeys(reached, stops_for_a_person))
-        result.acts.append(Act("pick_up", mount, item.name, reached, command=number))
-        held.update(tip=True, liquid=0.0, air=0.0, at=None)
+        taker.update({(item.name, tip): mount for tip in reached})
+        result.acts.append(Act("pick_up", mount, item.name, reached, command=number, channels=use, aside=(0.0,) * len(use)))
+        held.update(tip=True, liquid=0.0, air=0.0, at=None, on=use)
       continue
     if kind in ("dropTip", "dropTipInPlace"):
       item = by_id.get(params.get("labwareId", "")) if kind == "dropTip" else None
       if item is not None and item.tips:
-        reached = _wells_reached(item.body, str(params.get("wellName", "")), channels)
+        well = str(params.get("wellName", ""))
+        reached, _ = _wells_reached(item.body, well, held["on"], held["nozzles"]) or ((), ())
+        if not reached:
+          stop(number, f"command {number} ({kind}) puts {len(held['on'])} tips back at {item.name}/{well}, where they do not fit")
+          continue
         gone = used.setdefault(item.name, {})
-        parked = tuple(tip for tip in reached or () if tip not in gone)
+        parked = tuple(tip for tip in reached if tip not in gone)
         if parked:
           result.acts.append(Act("make_room", mount, item.name, parked, command=number))
           parking.add(item.name)
-        result.acts.append(Act("return", mount, item.name, reached or (), command=number))
-        for tip in reached or ():
+        result.acts.append(Act("return", mount, item.name, reached, command=number, channels=held["on"]))
+        for tip in reached:
           gone.pop(tip, None)
       else:
-        result.acts.append(Act("drop", mount, command=number))
-      held.update(tip=False, liquid=0.0, air=0.0, at=None)
+        result.acts.append(Act("drop", mount, command=number, channels=held["on"]))
+      held.update(tip=False, liquid=0.0, air=0.0, at=None, on=held["nozzles"].active)
       continue
     if kind in ("moveToWell", "touchTip"):  # a touch is taken at the middle of the well: its depth is checked, not its walls
       item = by_id.get(params.get("labwareId", ""))
       well = str(params.get("wellName", ""))
       held["at"] = None
       if item is not None and well in item.body["wells"] and not item.tips:
-        reached = _wells_reached(item.body, well, channels)
+        reached = _wells_reached(item.body, well, held["on"], held["nozzles"])
         if reached is not None:
-          held["at"] = there = spot(params.get("wellLocation") or {}, item, well, reached)
+          held["at"] = there = spot(params.get("wellLocation") or {}, item, well, reached, held["on"])
           inside = there.surface or there.height < float(item.body["wells"][well]["depth"])
           if held["tip"] and inside and not item.trash:
             result.acts.append(
-              Act("visit", mount, item.name, reached, 0.0, there.height, number, there.x, there.y, there.surface)
+              Act("visit", mount, item.name, there.wells, 0.0, there.height, number, *there[3:])
             )
       continue
     if kind in ("aspirate", "dispense", "blowout", "blowOut", "aspirateWhileTracking", "dispenseWhileTracking"):
@@ -566,7 +679,7 @@ def read(
       item, well, reached = found or (None, "", ())
       # A tip that follows the liquid is taken at the lowest place it goes: where a draw ends, where a delivery starts.
       where = {"aspirateWhileTracking": "trackToLocation", "dispenseWhileTracking": "trackFromLocation"}.get(kind, "wellLocation")
-      held["at"] = spot(params.get(where) or {}, item, well, reached) if item else None
+      held["at"] = spot(params.get(where) or {}, item, well, reached, held["on"]) if item else None
     elif kind in ("aspirateInPlace", "dispenseInPlace", "blowOutInPlace", "airGapInPlace"):
       pass  # wherever the tip already is; `at` is None over the trash
     else:  # a pipette did something this does not know: what its tips hold from here on is a guess
@@ -585,7 +698,7 @@ def read(
         air_draws += 1
         continue
       held["liquid"] += volume
-      result.acts.append(Act("aspirate", mount, at.item.name, at.wells, volume, at.height, number, at.x, at.y, at.surface))
+      result.acts.append(Act("aspirate", mount, at.item.name, at.wells, volume, at.height, number, *at[3:]))
       continue
     # a dispense or a blow-out: the air under the liquid leaves first
     if kind in ("blowout", "blowOut", "blowOutInPlace"):
@@ -598,9 +711,12 @@ def read(
     if out <= 1e-9:
       continue
     if at is None or at.item.trash:
-      result.acts.append(Act("dispense", mount, WASTE, ("A1",) * channels, out, 0.0, number))
+      result.acts.append(Act(
+        "dispense", mount, WASTE, ("A1",) * len(held["on"]), out, 0.0, number, channels=held["on"],
+        aside=tuple(((channels - 1) / 2 - c) * 9.0 for c in held["on"]),
+      ))  # fmt: skip
     else:
-      result.acts.append(Act("dispense", mount, at.item.name, at.wells, out, at.height, number, at.x, at.y, at.surface))
+      result.acts.append(Act("dispense", mount, at.item.name, at.wells, out, at.height, number, *at[3:]))
 
   result.labware = {item.name: item for item in by_id.values() if not item.trash}
   if not result.stopped:
@@ -614,6 +730,7 @@ def read(
     if act.kind != "fresh" or act.wells:
       kept.append(act)
   result.acts = kept
+  result.problems += [said for rack, said in over_tips if rack not in parking]  # one that is parked in starts empty
   result.discards = _discards(result.acts)
   small, harmless = _too_small(result)
   if harmless:
@@ -630,6 +747,12 @@ def read(
   if any(a.labware == WASTE for a in result.acts):
     result.notes.append(
       "liquid sent into the trash is shown going to a waste reservoir that stands beside the deck in the replay"
+    )
+  if part:
+    result.notes.append(
+      "tips taken on some of the pipette's channels only: "
+      + ", ".join(f"{n} tip{'s' if n > 1 else ''} {times} time{'s' if times > 1 else ''}" for n, times in sorted(part.items()))
+      + ". The empty channels are carried along and checked for what they run into"
     )
   if refills:
     result.notes.append(
@@ -916,6 +1039,16 @@ def follow_liquid(imported: Imported, deck) -> None:
   imported.final = held
 
 
+def _heads(imported: Imported) -> Dict[str, List[int]]:
+  """The replay's channels each pipette stands for."""
+  channels: Dict[str, List[int]] = {}
+  for mount in ("left", "right"):
+    if mount in imported.pipettes:
+      first = sum(len(c) for c in channels.values())
+      channels[mount] = list(range(first, first + imported.pipettes[mount][1]))
+  return channels
+
+
 async def record(imported: Imported, deck) -> List[Step]:
   """Send the actions to a recording backend on `deck`. Returns the steps it recorded."""
   from pylabrobot.liquid_handling import LiquidHandler
@@ -927,11 +1060,7 @@ async def record(imported: Imported, deck) -> List[Step]:
   # numbers do not add up. PyLabRobot's own tracking would stop at the first.
   set_volume_tracking(False)
   set_tip_tracking(True)
-  channels: Dict[str, List[int]] = {}
-  for mount in ("left", "right"):
-    if mount in imported.pipettes:
-      first = sum(len(c) for c in channels.values())
-      channels[mount] = list(range(first, first + imported.pipettes[mount][1]))
+  channels = _heads(imported)
   backend = RecordingBackend(num_channels=max(1, sum(len(c) for c in channels.values())))
   try:
     with warnings.catch_warnings():
@@ -942,10 +1071,17 @@ async def record(imported: Imported, deck) -> List[Step]:
         if act.kind == "fresh":
           backend.refresh(deck.get_resource(act.labware).get_item(act.wells[0]), act.height, act.volume)
           continue
-        use = channels[act.mount]
+        use = [channels[act.mount][c] for c in act.channels]
         try:
           if act.kind == "drop":
-            await handler.discard_tips(use_channels=use)
+            if len(use) == len(channels[act.mount]):
+              await handler.discard_tips(use_channels=use)
+            else:  # the whole pipette goes to the middle of the trash, whichever channels have a tip
+              middle = (len(channels[act.mount]) - 1) / 2
+              await handler.drop_tips(
+                [deck.get_resource("trash")] * len(use), use_channels=use,
+                offsets=[Coordinate(0, (middle - c) * PITCH, 0) for c in act.channels],
+              )  # fmt: skip
             continue
           resource = deck.get_resource(act.labware)
           if act.kind == "make_room":
@@ -963,10 +1099,9 @@ async def record(imported: Imported, deck) -> List[Step]:
           if act.kind == "return":
             await handler.drop_tips(items, use_channels=use)
             continue
-          together = len(items) > 1 and len(set(act.wells)) == 1
           # The well floor is height 0; a tip sent below it is sent there, so that the replay runs into the floor.
           below = min(act.height, 0.0) if act.labware != WASTE else 0.0
-          offsets = [Coordinate(act.x, act.y + ((3.5 - i) * PITCH if together else 0), below) for i in range(len(items))]
+          offsets = [Coordinate(act.x, act.y + aside, below) for aside in act.aside]
           if act.kind == "visit":
             backend.visit(items, [handler.head[c].get_tip() for c in use], use, offsets, max(act.height, 0.05))
             continue
@@ -1012,6 +1147,7 @@ async def rehearse_imported(imported: Imported, **options) -> Rehearsal:
   # An 8-channel head is rigid, so it cannot be asked to close up: a plate drawn with rows 8.9 mm apart is
   # still reached. Rows half a millimetre off are another matter; the last tip is then 3.5 mm out.
   options.setdefault("min_channel_pitch", 8.5)
+  options.setdefault("heads", [head for head in _heads(imported).values() if len(head) > 1])
   return _on_purpose(imported, rehearse(deck, steps, **options))
 
 
@@ -1022,10 +1158,23 @@ def _on_purpose(imported: Imported, result: Rehearsal) -> Rehearsal:
   def on_purpose(c) -> bool:
     if "/wall" not in c.geom or c.kind not in ("move_to", "aspirate", "dispense"):
       return False
-    if c.part == "channel":  # the barrel is drawn at a nominal width, which Opentrons' definitions do not give
+    if c.part != "tip":  # the barrel is drawn at a nominal width, which Opentrons' definitions do not give
       return c.depth <= TOUCH
     return c.depth <= (TOUCH if c.step in aimed else GRAZE)
 
+  racks = {name: item for name, item in imported.labware.items() if item.tips}
+
+  def over_a_rack(c) -> bool:
+    """An empty channel no lower over a rack than a channel goes to take a tip there. A rack's height is given with
+    its tips in, and how much lower its frame is, is not."""
+    rack = racks.get(c.resource.partition("_tipspot_")[0])
+    reference = result.steps[c.step].reference
+    if c.part != "empty channel" or rack is None or reference is None:
+      return False
+    top = float(rack.body["dimensions"]["zDimension"])
+    return top - reference[2] <= float(rack.body["parameters"].get("tipOverlap", 0.0)) + 1.0
+
+  result = replace(result, collisions=[c for c in result.collisions if not over_a_rack(c)])
   touches = [c for c in result.collisions if on_purpose(c)]
 
   def from_above(issue) -> bool:
