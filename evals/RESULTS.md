@@ -12,18 +12,18 @@ between runs.
 The rest of the same library (commit 2f447c9), run on 22 Dec 2026 the same way as the pilot below. The
 793 protocols outside the pilot had no part in the rules when they were first run.
 
-| 793 outside the pilot | first run (5849249) | after fixes (a7d5e85) |
-|---|---|---|
-| Clean | 364 | 412 |
-| Findings | 315 | 288 |
-| Followed in part | 79 | 58 |
-| Opentrons' analysis objects | 35 | 35 |
+| 793 outside the pilot | first run (5849249) | after fixes (a7d5e85) | 0.46.0 (1f22200) |
+|---|---|---|---|
+| Clean | 364 | 412 | 426 |
+| Findings | 315 | 288 | 274 |
+| Followed in part | 79 | 58 | 58 |
+| Opentrons' analysis objects | 35 | 35 | 35 |
 
-All 833 after the fixes: 438 clean, 299 with findings, 60 followed in part, 36 objected to. None crashed
+All 833 on 0.46.0: 453 clean, 284 with findings, 60 followed in part, 36 objected to. None crashed
 or ran out of time.
 
 - **The first column is the outside test, and its findings include false alarms.** The fixes came from
-  reading these same protocols, so the second column is not an outside test. The fixes: labware swapped
+  reading these same protocols, so the other two are not outside tests. The fixes in the second: labware swapped
   into a slot was drawn inside what stood there, liquid in tapered wells was guessed too high, racks for
   parking tips were taken to be full, and rows 8.9 mm apart failed a spacing check.
 - **About half of the findings are real.** Of 24 drawn at random and read against the source, 13 have a
@@ -32,9 +32,14 @@ or ran out of time.
   [library/read.md](library/read.md).
 - **A real protocol can still carry a wrong line.** 2 of the 13 also had a false line, and in 3 more the
   problem is there but is reported as another.
-- **False alarms known and not fixed:** air drawn just under the rim counts as a draw below the pipette's
-  minimum; a pause that asks for a tube to be replaced or the waste emptied is not acted on; liquid
-  removed to a well of a plate, not to waste, is not seen as a removal.
+- **Fixed in 0.46.0, after the 24 were read:** small draws that are thrown away or put straight back,
+  pauses that ask for a named well to be refilled or the waste emptied, and washes thrown into a plain
+  well. 21 protocols went from findings to clean and 6 the other way. The 24 were drawn before this,
+  so what share of the 274 is real has not been measured.
+- **Known and not fixed:** those 6 fail where a last draw asks for more than is left in the well, which
+  a volume worked out for the well used to hide. In at least two it looks like a way to get everything
+  out, and would be better as a note. They are `00f7b1_part5`, `090c2e`, `18d6a1`, `6f4e2c`,
+  `dynabeads_plate_prep_1` and `onsite-circlelabs`. A pause that asks for a new plate is not acted on.
 - **Followed in part:** 51 of the 60 stop where 8 channels reach a place that does not take all 8, 34 of
   them picking up part of a column of tips. 6 stop at tip tracking and 3 at a plate joined to its adapter.
 

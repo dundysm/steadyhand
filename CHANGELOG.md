@@ -11,11 +11,11 @@ commit log, and the measurements behind every claim are in [evals/RESULTS.md](ev
 
 - the bug to know about: for protocols written for api 2.13 or older, opentrons' analysis leaves out how high the tips were, and 0.45.0 took every draw for air; in a pilot of 40, 31 of the 32 it called clean had not been checked. the real heights are put back now; if you rehearsed an older protocol with 0.45.0, do it again
 - a tip sent below the floor of a well or into its wall is now replayed there and fails, also on a `move_to`
-- result: the first run on the 793 protocols outside the pilot gave 364 clean, 315 with findings, 79 followed in part and 35 that opentrons' analysis rejects
+- result: the first run on the 793 protocols outside the pilot gave 364 clean, 315 with findings, 79 followed in part and 35 that opentrons' analysis rejects; with this release's fixes, made on those same protocols, it is 426, 274, 58 and 35
 - read against the source, 13 of 24 protocols drawn at random from those with findings have a problem worth fixing; 5 are true but minor, 4 are on purpose, 2 were false alarms
 - fewer false alarms: labware swapped into a slot, tips parked in an empty rack, liquid in tapered wells, washes thrown into a plain trough, small draws that are thrown away, and pauses that ask a person to refill a well or empty the waste
 - not followed yet, and said by name: moving labware, the 96-channel pipette, partial tip pick-up; the last is the most common reason a library protocol is followed only in part
-- caveats: about half of what it flags is worth fixing, so read a finding before you act on it; the 24 were read once, by the assistant that wrote the checks; no clean result was read, so nothing says how much is missed; nothing has been compared with a real robot; 257 tests
+- caveats: a last draw that asks for a little more than is left fails, though it is often on purpose; about half of the flagged protocols read had something worth fixing, so read a finding before you act on it; the 24 were read once, by the assistant that wrote the checks; no clean result was read, so nothing says how much is missed; nothing has been compared with a real robot; 257 tests
 
 ## 0.45.0 (2026-11-21)
 
