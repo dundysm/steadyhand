@@ -121,17 +121,119 @@ def test_a_well_asked_for_more_than_it_holds_one_filled_past_its_rim_and_a_volum
 
 def test_eight_channels_reach_a_column_one_trough_well_or_every_other_row_of_a_384_well_plate():
   body = lambda name: json.loads((ot._definitions() / name / f"{newest(name)}.json").read_text())  # noqa: E731
-  assert oi._wells_reached(body(PLATE), "A3", 8) == tuple(f"{row}3" for row in "ABCDEFGH")
-  assert oi._wells_reached(body(TROUGH), "A2", 8) == ("A2",) * 8
-  assert oi._wells_reached(body(BIG), "B5", 8) == tuple(f"{row}5" for row in "BDFHJLNP")
-  assert oi._wells_reached(body("corning_24_wellplate_3.4ml_flat"), "A1", 8) is None
-  assert oi._wells_reached(body(PLATE), "C3", 1) == ("C3",)
+  eight = oi.Nozzles(tuple(range(8)))
+  reached = lambda name, well, use=eight.active, nozzles=eight: oi._wells_reached(body(name), well, use, nozzles)  # noqa: E731
+  middle = (0.0,) * 8
+  assert reached(PLATE, "A3") == (tuple(f"{row}3" for row in "ABCDEFGH"), middle)
+  assert reached(TROUGH, "A2") == (("A2",) * 8, (31.5, 22.5, 13.5, 4.5, -4.5, -13.5, -22.5, -31.5))
+  assert reached(BIG, "B5") == (tuple(f"{row}5" for row in "BDFHJLNP"), middle)
+  assert reached("corning_24_wellplate_3.4ml_flat", "A1") is None
+  assert reached(PLATE, "C3", (0,), oi.Nozzles((0,))) == (("C3",), (0.0,))
+  # with a tip on some: the back channel goes to the well that is named, unless a layout names another
+  assert reached(PLATE, "H3") is None and reached(PLATE, "H3", (0,)) == (("H3",), (0.0,))
+  assert reached(TROUGH, "A2", (0, 1)) == (("A2", "A2"), (31.5, 22.5))
+  front = oi.Nozzles((5, 6, 7), 7)
+  assert reached(PLATE, "D1", (5, 6, 7), front) == (("B1", "C1", "D1"), (0.0, 0.0, 0.0))
+  assert reached(TROUGH, "A2", (5, 6, 7), front) == (("A2",) * 3, (9.0, 0.0, -9.0))
+  # rows that are neither 9 nor 4.5 mm apart are found by where the channels come down
+  turned = {"ordering": [[f"{row}1" for row in "ABCDEFGHIJKL"]], "parameters": {}, "wells": {f"{row}1": {"x": 30.0, "y": 137.0 - 9 * n, "shape": "circular", "diameter": 6.0} for n, row in enumerate("ABCDEFGHIJKL")}}
+  assert oi._wells_reached(turned, "B1", eight.active, eight) == (tuple(f"{row}1" for row in "BCDEFGHI"), middle)
   doc = analysis(at("pickUpTip", "tips", "A1", origin="top", z=0.0), at("aspirate", "trough", "A1", 50.0), at("dispense", "plate", "A2", 50.0), here("dropTipInPlace"))
   doc["commands"][3] = pipette("p300_multi_gen2")
   imported, result = rehearsed(doc)
   assert imported.pipettes == {"left": ("p300_multi_gen2", 8)} and imported.ok and result.ok, (imported.report(), result.report())
   assert len(result.steps) == 32  # four actions, eight channels each
   assert all(abs(result.volumes[f"assay_plate_well_{row}2"] - 50.0) < 1e-6 for row in "ABCDEFGH")
+
+
+def multi(*commands):
+  doc = analysis(*commands)
+  doc["commands"][3] = pipette("p300_multi_gen2")
+  return doc
+
+
+def tip(well, lab="tips", tool="pip"):
+  return at("pickUpTip", lab, well, origin="top", z=0.0, tool=tool)
+
+
+def one_tip(well, into):
+  return (tip(well), at("aspirate", "trough", "A1", 50.0), at("dispense", "plate", into, 50.0), here("dropTipInPlace"))
+
+
+def test_tips_taken_from_the_front_of_a_rack_one_at_a_time_go_to_the_wells_that_are_named():
+  start = liquid("trough", {"A1": 5000.0})
+  imported, result = rehearsed(multi(start, *one_tip("H1", "A1"), *one_tip("G1", "H2"), *one_tip("E1", "C3")))
+  assert imported.ok and result.ok, (imported.report(), result.report())
+  picked = [(a.wells, a.channels) for a in imported.acts if a.kind == "pick_up"]
+  assert picked == [(("H1",), (0,)), (("G1",), (0,)), (("E1", "F1"), (0, 1))]  # E1 with F1 still in front of it is two
+  got = {name: volume for name, volume in result.volumes.items() if name.startswith("assay_plate") and volume > 0}
+  assert got == {f"assay_plate_well_{well}": 50.0 for well in ("A1", "H2", "C3", "D3")}
+  assert any("1 tip 2 times, 2 tips 1 time" in note for note in imported.notes), imported.notes
+
+
+def test_an_empty_channel_is_carried_along_and_what_it_runs_into_is_found():
+  # Slot 1 is in front of the rack in slot 4: seven empty channels go down over it with the tip taken at H1.
+  tall = labware("tall", "nest_1_reservoir_195ml", "1", "tall")
+  doc = multi(liquid("trough", {"A1": 5000.0}), *one_tip("H1", "A1"))
+  doc["commands"][1] = labware("plate", PLATE, "5", "assay plate")
+  doc["commands"].insert(1, tall)
+  tall_body = json.loads((ot._definitions() / "nest_1_reservoir_195ml" / f"{newest('nest_1_reservoir_195ml')}.json").read_text())
+  tall_body["dimensions"]["zDimension"] = 90.0
+  tall_body["wells"]["A1"]["depth"] = 85.0
+  tall["result"]["definition"] = tall_body
+  doc["commands"][4] = pipette("p300_multi_gen2")
+  imported, result = rehearsed(doc)
+  assert imported.ok, imported.report()
+  assert result.collisions and {(c.kind, c.part, c.resource) for c in result.collisions} == {("pick_up_tip", "empty channel", "tall")}
+  assert all(c.channel > 0 for c in result.collisions) and "the empty channel runs into tall" in result.report()
+
+
+def test_empty_channels_over_the_tips_of_the_rack_in_front_would_take_them():
+  second = labware("second", TIPS, "1", "second rack")
+  doc = multi(liquid("trough", {"A1": 5000.0}), *one_tip("H1", "A1"))
+  doc["commands"][1] = labware("plate", PLATE, "5", "assay plate")
+  doc["commands"].insert(4, second)
+  imported, _ = rehearsed(doc)
+  assert not imported.ok and any("come down on tips still in second_rack" in p for p in imported.problems), imported.report()
+
+
+def test_a_rack_that_tips_are_parked_in_starts_empty_and_tips_put_past_the_end_of_one_stop_the_run():
+  def beside_the_second_rack(*commands):
+    doc = multi(liquid("trough", {"A1": 5000.0}), *commands)
+    doc["commands"][1] = labware("plate", PLATE, "5", "assay plate")
+    doc["commands"].insert(4, labware("second", TIPS, "1", "second rack"))
+    return oi.read(doc)
+
+  parked = beside_the_second_rack(*one_tip("H1", "A1"), tip("G1"), at("dropTip", "second", "A1"))
+  assert parked.ok, parked.report()  # the same move is a problem when the rack in front is full
+  over = beside_the_second_rack(tip("A1"), at("dropTip", "second", "C1"))
+  assert "puts 8 tips back at second_rack/C1, where they do not fit" in over.stopped
+
+
+def test_a_column_the_other_pipette_took_a_tip_from_is_a_problem_and_one_with_no_first_tip_stops_the_run():
+  start = (pipette("p300_single_gen2", "right", "one"), liquid("trough", {"A1": 5000.0}))
+  imported, _ = rehearsed(multi(*start, tip("C1", tool="one"), here("dropTipInPlace", tool="one"), *one_tip("A1", "A1")))
+  assert any("the other pipette has taken C1" in p for p in imported.problems), imported.report()
+  imported, _ = rehearsed(multi(*start, *one_tip("A1", "A1"), *one_tip("A1", "A2")))
+  assert "tip" in imported.stopped
+
+
+def test_a_nozzle_layout_sends_the_nozzle_it_names_to_the_well():
+  def layout(**params):
+    return here("configureNozzleLayout", configurationParams=params)
+
+  doc = multi(
+    liquid("trough", {"A1": 5000.0}), layout(style="SINGLE", primaryNozzle="H1"), *one_tip("A1", "C5"),
+    layout(style="QUADRANT", primaryNozzle="H1", frontRightNozzle="H1", backLeftNozzle="F1"), *one_tip("D1", "C6"),
+    layout(style="ALL"), *one_tip("A2", "A7"),
+  )  # fmt: skip
+  doc["commands"][1] = labware("plate", PLATE, "5", "assay plate")  # nothing stands behind it, where the empty channels go
+  imported, result = rehearsed(doc)
+  picked = [(a.wells, a.channels) for a in imported.acts if a.kind == "pick_up"]
+  assert picked == [(("A1",), (7,)), (("B1", "C1", "D1"), (5, 6, 7)), (tuple(f"{r}2" for r in "ABCDEFGH"), tuple(range(8)))]
+  assert imported.ok and result.ok, (imported.report(), result.report())
+  got = {name[17:] for name, volume in result.volumes.items() if name.startswith("assay_plate") and volume > 0}
+  assert got == {"C5", "A6", "B6", "C6", *(f"{row}7" for row in "ABCDEFGH")}
 
 
 def test_what_the_replay_does_not_follow_stops_it_by_name_and_the_run_is_not_called_clean():

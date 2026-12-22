@@ -47,6 +47,7 @@ LIQUID_TOLERANCE = 0.05  # mm; a tip closer to the surface than this counts as t
 SHORT_ALLOWED = 0.01  # the share of a draw that may be air when it empties a well, before the run fails
 BARREL_RADIUS = 4.0  # mm; STAR channels sit 9 mm apart
 BARREL_LENGTH = 80.0  # mm
+HEAD_PITCH = 9.0  # mm between the channels of a head that cannot spread them
 
 
 @dataclass(frozen=True)
@@ -67,7 +68,7 @@ class Collision:
   step: int
   kind: str
   channel: int
-  part: str  # "tip" or "channel"
+  part: str  # "tip", "channel", or "empty channel" for one carried along with no tip on it
   resource: str  # the PyLabRobot resource that was hit
   geom: str  # which piece of it
   depth: float  # mm; the deepest overlap MuJoCo reported along the path
@@ -326,6 +327,7 @@ def build_model(
   steps: Sequence[Step],
   profile: TipProfile = TipProfile(),
   traverse_z: float = 245.0,
+  heads: Sequence[Sequence[int]] = (),
 ) -> Tuple[mujoco.MjModel, str, List[Box], Dict[int, Vec3], List[Tuple[float, float]]]:
   """Compile the scene plus one probe per channel the steps use.
 
@@ -338,6 +340,11 @@ def build_model(
   for step in rehearsed:  # park each channel above the first place it is sent
     assert step.reference is not None
     homes.setdefault(step.channel, (step.reference[0], step.reference[1], traverse_z))
+  for head in heads:  # the channels of a rigid head are all there, used or not
+    anchor = next((c for c in head if c in homes), None)
+    for c in head if anchor is not None else ():
+      x, y, z = homes[anchor]
+      homes.setdefault(c, (x, y - HEAD_PITCH * (c - anchor), z))
   homes = dict(sorted(homes.items()))
   boxes = collect_boxes(root)
   bodies = [_probe_body(c, tips, profile, home) for c, home in homes.items()]
@@ -358,6 +365,7 @@ def rehearse(
   on_sample: Optional[Callable[[mujoco.MjModel, mujoco.MjData, List[Step], str], None]] = None,
   leftovers: bool = False,
   waste: AbstractSet[str] = frozenset(),
+  heads: Sequence[Sequence[int]] = (),
 ) -> Rehearsal:
   """Replay `steps` over the resource tree under `root` and report collisions.
 
@@ -381,9 +389,11 @@ def rehearse(
     leftovers: a draw that is thrown away leaves what stands under the tip in the well, instead of
       being counted in full. For protocols that take off more than a well holds on purpose.
     waste: names of wells that are used as waste, besides the planner's waste reservoirs.
+    heads: channels that are one rigid piece, back to front and 9 mm apart, as on an 8-channel pipette.
+      When a command uses some of them, the others go along with no tip and are checked too.
   """
   steps = list(steps)
-  model, xml, boxes, homes, tips = build_model(root, steps, profile, traverse_z)
+  model, xml, boxes, homes, tips = build_model(root, steps, profile, traverse_z, heads)
   data = mujoco.MjData(model)
   by_geom = {box.name: box for box in boxes}
   channels = {c: _Channel(model, c, tips, profile.segments, home) for c, home in homes.items()}
@@ -429,9 +439,14 @@ def rehearse(
   seen: Dict[tuple, List[Hit]] = {}
   ceiling = max((box.hi[2] for box in boxes if box.collides), default=0.0) + 1.0  # mm; clear above this
 
+  riding: Dict[int, int] = {}  # a channel with nothing to do in this command -> the one it is carried along with
+
   def move(group: Dict[int, Step], targets: Dict[int, Vec3], phase: str) -> None:
     """Move every channel in the group to its target together, checking along the way."""
     nonlocal path_length, reused
+    for c, anchor in riding.items():
+      x, y, z = targets[anchor]
+      targets[c] = (x, y - HEAD_PITCH * (c - anchor), z)
     starts = {c: channels[c].position for c in targets}
     distances = {c: math.dist(starts[c], targets[c]) for c in targets}  # type: ignore[arg-type]
     longest = max(distances.values())
@@ -473,7 +488,7 @@ def rehearse(
           on_sample(model, data, list(group.values()), phase)
       found = seen[key] = list(first.values())
     for channel, solid, part, depth, position in found:
-      step = group.get(channel)
+      step = group.get(riding.get(channel, channel))
       if step is None:
         continue
       at = (step.index, channel, solid)
@@ -485,7 +500,7 @@ def rehearse(
         step=step.index,
         kind=step.kind,
         channel=channel,
-        part=part,
+        part="empty channel" if channel in riding else part,
         resource=by_geom[solid].resource,
         geom=solid,
         depth=round(depth, 4),
@@ -523,6 +538,14 @@ def rehearse(
             at=tuple(round(v, 3) for v in group[b].reference),  # type: ignore[arg-type,union-attr]
             phase="descend",
           )
+
+    riding.clear()
+    for head in heads:
+      anchor = next((c for c in head if c in group), None)
+      if anchor is not None:
+        riding.update({c: anchor for c in head if c not in group})
+    for c in riding:
+      channels[c].set_tip(model, None)
 
     # A tip is on for the whole of every step except the way down to pick one up.
     for c, step in group.items():
