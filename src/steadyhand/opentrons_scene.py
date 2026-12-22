@@ -127,6 +127,26 @@ def inside_shapes(load_name: str, body: Optional[Dict[str, Any]] = None) -> Dict
   return shapes
 
 
+def newest_shapes(load_name: str, body: Dict[str, Any]) -> Dict[str, List[Dict[str, Any]]]:
+  """The inside shapes of an older version of Opentrons' own labware, from the newest version of it.
+
+  Versions from before Opentrons gave inside shapes describe the same product. A well is given the
+  shape only where both versions agree on its depth and width.
+  """
+  if body.get("namespace") != "opentrons":
+    return {}
+  try:
+    newest = _body(load_name)
+  except (RuntimeError, IndexError):  # nothing installed, or labware since withdrawn
+    return {}
+
+  def same(a: Dict[str, Any], b: Dict[str, Any]) -> bool:
+    return all(abs(float(a.get(k) or 0.0) - float(b.get(k) or 0.0)) < 0.3 for k in ("depth", "diameter", "xDimension", "yDimension"))
+
+  shapes = inside_shapes(load_name, newest)
+  return {w: sections for w, sections in shapes.items() if w in body["wells"] and same(body["wells"][w], newest["wells"][w])}
+
+
 def give_real_shape(plate, load_name: str) -> int:
   """Make the wells of a PyLabRobot plate work out liquid height from the inside shape of the same Opentrons labware.
 
@@ -165,6 +185,8 @@ def labware_resource(load_name: str, name: str, body: Optional[Dict[str, Any]] =
     for well in group["wells"]
   }
   shapes = {} if parameters.get("isTiprack") else inside_shapes(load_name, given)
+  if given and not shapes and not parameters.get("isTiprack"):
+    shapes = newest_shapes(load_name, given)
   items: Dict[str, Any] = {}
   for column in body["ordering"]:
     for well in column:

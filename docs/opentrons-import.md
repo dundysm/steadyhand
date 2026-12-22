@@ -31,15 +31,15 @@ the protocol asks it to, so a protocol can pass it and still do the things below
 analysis with no error. `steadyhand rehearse` says:
 
 ```
-steadyhand import: FAIL  Three mistakes Opentrons' analysis lets through  (Opentrons Flex, API 2.19, analysed by opentrons 10.1.0)
+steadyhand import: FAIL  Three mistakes Opentrons' analysis lets through  (Opentrons Flex, API 2.19, analysed by opentrons 10.2.0)
   left  mount: p1000_single_flex
   slot C1  opentrons_flex_96_tiprack_200ul (opentrons_flex_96_tiprack_200ul)
   slot D1  assay_plate (corning_96_wellplate_360ul_flat)
   slot D2  reagents (nest_12_reservoir_15ml)
   commands: 34, of which 11 draws and 11 deliveries of liquid, 2 tip pick-ups
   liquid the protocol declares: 1 well
-  wells drawn from with no liquid declared: 1. Each was given the least that keeps every draw under the liquid, 995 uL in all:
-    reagents/A2: 994.7 uL
+  wells drawn from with no liquid declared: 1. Each was given the least that keeps every draw under the liquid, 629 uL in all:
+    reagents/A2: 629.0 uL
   problems: 3
     - draws 2 uL with the p1000_single_flex, 1 time; that pipette is specified for no less than 5 uL
     - command 18 draws 100 uL from reagents/A1, which holds 0.0 uL then
@@ -47,8 +47,9 @@ steadyhand import: FAIL  Three mistakes Opentrons' analysis lets through  (Opent
 steadyhand rehearsal: FAIL
   steps rehearsed: 26 (path 9.57 m, 2157 samples)
   collisions: 0
-  tips out of the liquid or the well: 1
-    - step 11 (aspirate, channel 0) in reagents_well_A1: the tip stops 1 mm above the liquid, so it draws air
+  tips out of the liquid or the well: 4
+    - step 5 (aspirate, channel 0) in reagents_well_A1: the liquid falls 0.07 mm below the tip before the aspirate ends, so about 21.8 uL of what it delivers is air
+    - step 7 (aspirate, channel 0) in reagents_well_A1: the tip stops 0.07 mm above the liquid, so it draws air; the same 2 more times in reagents
 ```
 
 | Found | How |
@@ -65,7 +66,7 @@ Most protocols do not say what their reagent wells start with. For every well th
 and has nothing declared, steadyhand works out the least it must hold for every draw to stay
 under the liquid at the height the protocol draws from, and lists it. That number includes what
 stands below the tip and cannot be reached, so it is the volume to load, not the volume used:
-the 995 uL above is 400 uL of draws and what a 15 mL trough well holds below a tip 1 mm off its
+the 629 uL above is 400 uL of draws and what a 15 mL trough well holds below a tip 1 mm off its
 floor.
 
 A well the protocol does declare is held to what it declares.
@@ -81,11 +82,18 @@ A well the protocol does declare is held to what it declares.
   the top of its well, wherever the tip really goes. steadyhand runs that analysis itself and puts
   the real heights back. A saved analysis of such a protocol does not have them, so it is stopped at
   the first draw: rehearse the `.py`.
+- **The inside of a well** is taken from the labware definition. Older versions of Opentrons' own
+  labware do not give it, and are lent the shape of the newest version where depth and width agree.
+  Where no shape is known, what stands under a tip in a tapered well is a guess: it goes into the
+  volume to load, and a well is never said to overflow because of it.
+- **Labware swapped into a slot** where something else stood is drawn beside the deck, and what stands
+  around it is not checked. The report names it.
+- **Parked tips.** A rack that tips are put back into where none was taken is one that starts empty there.
 - **Refilled racks.** Tips taken again from a used rack after a pause are taken as a rack a person has
   swapped, and the report says so. Without a pause it is a tip that is not there.
 - **What is done on purpose** is noted, not failed: taking more off a well than it holds on the way to
-  waste, a `move_to` that touches the side of a well by up to 1 mm, and a delivery from up to 10 mm above the
-  rim. On a draw or a delivery the side may be grazed by 0.25 mm, as a tip's width is nominal.
+  waste, a `move_to` that touches the side of a well by up to 1 mm, or a draw or delivery aimed to one side that does, and a delivery from up to 10 mm above the
+  rim. In the middle of a well the side may be grazed by 0.25 mm, as a tip's width is nominal.
 - **Eight channels** reach a column of an 8-row plate, every other row of a 384-well plate, or
   one trough well together.
 - **Custom labware.** Pass the definitions with `--labware`, a file or a folder, as many times

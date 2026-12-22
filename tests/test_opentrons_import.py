@@ -283,6 +283,44 @@ def test_a_side_touch_and_a_drop_from_above_the_rim_are_noted_and_a_hard_push_or
   assert run(4.5, 5.0)[1].collisions and run(0.0, 15.0)[1].liquid_failures
 
 
+def test_tips_parked_in_a_rack_put_on_the_deck_empty_are_not_a_mistake():
+  imported, result = rehearsed(analysis(
+    labware("parking", TIPS, "5", "empty rack for parking"), liquid("trough", {"A1": 5000.0}), PICK, *FILL,
+    at("dropTip", "parking", "A1"), at("pickUpTip", "parking", "A1", origin="top", z=0.0), *FILL, here("dropTipInPlace"),
+  ))  # fmt: skip
+  assert imported.ok and result.ok, (imported.report(), result.report())
+  assert any("start empty: empty_rack_for_parking" in note for note in imported.notes)
+
+
+def test_labware_swapped_into_a_slot_is_drawn_beside_the_deck_and_not_inside_what_stood_there():
+  imported, result = rehearsed(analysis(
+    liquid("trough", {"A1": 5000.0}), PICK, *FILL, labware("second", PLATE, "4", "second plate"),  # where the tips stand
+    at("aspirate", "trough", "A1", 100.0), at("dispense", "second", "A1", 100.0), here("dropTipInPlace"),
+  ))  # fmt: skip
+  assert imported.labware["second_plate"].beside and not imported.labware["assay_plate"].beside
+  assert imported.ok and result.ok, (imported.report(), result.report())
+  assert any("beside the deck" in note and "second_plate (slot 4)" in note for note in imported.notes)
+
+
+def test_a_guess_at_what_stands_in_a_tapered_well_does_not_make_it_overflow():
+  name = "nest_96_wellplate_100ul_pcr_full_skirt"
+  steps = (PICK, at("aspirate", "pcr", "A1", 20.0, z=4.0), at("dispense", "pcr", "A2", 20.0))
+
+  def run(filled, **changes):
+    doc = analysis(labware("pcr", name, "5", "pcr"), *steps, at("aspirate", "trough", "A1", filled), at("dispense", "pcr", "A1", filled))
+    body = json.loads((ot._definitions() / name / f"{newest(name)}.json").read_text())
+    doc["commands"][4]["result"]["definition"] = {**body, "innerLabwareGeometry": {}, **changes}
+    return rehearsed(doc)[0]
+
+  assert run(90.0, namespace="somebody").ok  # straight walls would have 90 uL under the tip, and 180 in a 100 uL well
+  assert "fills pcr/A1 to 210.0 uL" in "".join(run(210.0, namespace="somebody").problems)
+  from steadyhand.opentrons_scene import newest_shapes
+
+  body = json.loads((ot._definitions() / name / f"{newest(name)}.json").read_text())
+  assert len(newest_shapes(name, {**body, "innerLabwareGeometry": {}})) == 96  # Opentrons' own, from its newest version
+  assert not newest_shapes(name, {**body, "namespace": "somebody"})
+
+
 def test_modules_waits_and_labware_the_protocol_calls_waste_are_reported_for_what_they_are():
   doc = analysis(
     {"commandType": "loadModule", "params": {"model": "temperatureModuleV2", "location": {"slotName": "3"}}, "result": {"moduleId": "temp"}},

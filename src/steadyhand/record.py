@@ -49,6 +49,7 @@ class Step:
   fitting_depth: float = 0.0
   volume: Optional[float] = None
   liquid_height: Optional[float] = None
+  off_centre: bool = False  # sent to one side of the well along x, as for a pellet of beads
 
   @property
   def reach(self) -> float:
@@ -158,6 +159,7 @@ class RecordingBackend(LiquidHandlerChatterboxBackend):
         fitting_depth=tip.fitting_depth,
         volume=op.volume,
         liquid_height=op.liquid_height,
+        off_centre=abs(op.offset.x) > 1e-6,
       )
 
   async def aspirate(self, ops: List[SingleChannelAspiration], use_channels: List[int], **backend_kwargs):
