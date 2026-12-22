@@ -7,6 +7,42 @@ All runs are on 13 to 16 Nov 2026 with Claude models. The first nine sections an
 was not tuned on. Of the rest, the latest is the one that counts: the guide and the checks changed
 between runs.
 
+## Other people's protocols: all 833 in Opentrons' library
+
+The rest of the same library (commit 2f447c9), run on 22 Dec 2026 the same way as the pilot below. The
+793 protocols outside the pilot had no part in the rules when they were first run.
+
+| 793 outside the pilot | first run (5849249) | after fixes (a7d5e85) |
+|---|---|---|
+| Clean | 364 | 412 |
+| Findings | 315 | 288 |
+| Followed in part | 79 | 58 |
+| Opentrons' analysis objects | 35 | 35 |
+
+All 833 after the fixes: 438 clean, 299 with findings, 60 followed in part, 36 objected to. None crashed
+or ran out of time.
+
+- **The first column is the outside test, and its findings include false alarms.** The fixes came from
+  reading these same protocols, so the second column is not an outside test. The fixes: labware swapped
+  into a slot was drawn inside what stood there, liquid in tapered wells was guessed too high, racks for
+  parking tips were taken to be full, and rows 8.9 mm apart failed a spacing check.
+- **About half of the findings are real.** Of 24 drawn at random and read against the source, 12 have a
+  problem worth fixing, 5 are true but minor, 5 are on purpose and 2 are false alarms. With 24 read, the
+  share worth fixing could be anywhere from about 31% to 69%. Each one is in
+  [library/read.md](library/read.md).
+- **A real protocol can still carry a wrong line.** 2 of the 12 also had a false line, and in 3 more the
+  problem is there but is reported as another.
+- **False alarms known and not fixed:** air drawn just under the rim counts as a draw below the pipette's
+  minimum; a pause that asks for a tube to be replaced or the waste emptied is not acted on; liquid
+  removed to a well of a plate, not to waste, is not seen as a removal.
+- **Followed in part:** 51 of the 60 stop where 8 channels reach a place that does not take all 8, 34 of
+  them picking up part of a column of tips. 6 stop at tip tracking and 3 at a plate joined to its adapter.
+
+**What this does not show.** The 24 were read once, by the assistant that wrote the checks. Two protocols
+that went from clean to findings after the fixes, `979d28` and
+`sci-bead-based-elisa-for-sars-cov-2-surrogate-virus-neutralization-test`, were not read to the end. No clean
+result was read, so nothing here says how much is missed. No robot ran any of them.
+
 ## Other people's protocols: a pilot of 40 from Opentrons' library
 
 `steadyhand rehearse my_protocol.py` had only been run on protocols of its own. This is 40 of the 833
@@ -33,7 +69,7 @@ defaults, run on 22 Dec 2026 with [library/run.py](library/run.py) and opentrons
   `pcr_prep_part_2` draws 2 uL with a P300, 12 times.
 
 **What this does not show.** The rules were changed on these same 40, so the last column is not an
-outside test; the rest of the library is. Not all 13 findings were read to the end: those that say a well would
+outside test. Not all 13 findings were read to the end: those that say a well would
 overflow rest on the start volume steadyhand worked out, since none of the 40 declares its liquid, and `74312c`
 and `010d6c` may only have a wrong capacity in a custom labware file. Clean means nothing was found,
 not that the protocol is right. No robot ran any of them.
