@@ -18,7 +18,6 @@ Nothing here changes the protocol. What is not rehearsed is said by name: see `I
 from __future__ import annotations
 
 import json
-import os
 import re
 import subprocess
 import sys
@@ -30,7 +29,9 @@ from functools import lru_cache
 from pathlib import Path
 from typing import AbstractSet, Any, Dict, List, NamedTuple, Optional, Sequence, Set, Tuple
 
-from .opentrons_robots import FLEX, OT2, OT2_SIMULATOR, Profile, _definitions
+from .opentrons_robots import FLEX, OT2, Profile, _definitions
+from .ot2_setup import SET_UP, python_beside
+from .ot2_setup import simulator as ot2_simulator
 from .record import RecordingBackend, Step
 from .replay import Rehearsal, is_waste, rehearse
 
@@ -212,11 +213,10 @@ def _interpreters() -> List[Tuple[str, str]]:
   found = []
   if _definitions() is not None:
     found.append((sys.executable, "this environment"))
-  older = os.environ.get(OT2_SIMULATOR, "")
-  if older:
-    beside = Path(older).parent / "python"
-    if beside.exists():
-      found.append((str(beside), f"the environment {OT2_SIMULATOR} names"))
+  older = ot2_simulator()
+  beside = python_beside(older) if older else None
+  if beside is not None:
+    found.append((str(beside), "the environment kept for the OT-2"))
   return found
 
 
@@ -227,7 +227,7 @@ def analyse(path: Path, labware: Sequence[Path] = (), timeout: float = 900.0) ->
   """
   interpreters = _interpreters()
   if not interpreters:
-    raise ImportFailed("Opentrons' software is needed to analyse a protocol: pip install 'steadyhand[opentrons]'")
+    raise ImportFailed("Opentrons' software is needed to analyse a protocol: pip install \"steadyhand[opentrons]\"")
   said = ""
   path, labware = Path(path).resolve(), [Path(item).resolve() for item in labware]  # the analysis runs in a folder of its own
   if not path.exists():
@@ -252,8 +252,13 @@ def analyse(path: Path, labware: Sequence[Path] = (), timeout: float = 900.0) ->
         break
   if "OT-2" in said:
     raise ImportFailed(
-      "This is an OT-2 protocol, and current Opentrons releases analyse Flex protocols only. Install "
-      f"opentrons==9.0.0 in a separate environment and set {OT2_SIMULATOR} to its opentrons_simulate."
+      "This is an OT-2 protocol, and current Opentrons releases analyse Flex protocols only. "
+      f"{SET_UP}"
+    )
+  if "typed-dict" in said:  # one of its dependencies asks for Python 3.12 or a different TypedDict
+    raise ImportFailed(
+      f"Opentrons' software does not load on Python {sys.version_info[0]}.{sys.version_info[1]}. "
+      "Install steadyhand in a Python 3.12 environment"
     )
   raise ImportFailed(f"Opentrons' analysis gave nothing back: {said or 'no reason given'}")
 

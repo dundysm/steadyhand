@@ -35,12 +35,12 @@ food dye to see.
 ## Run it
 
 ```bash
-pip install 'steadyhand[opentrons]'      # plain `pip install steadyhand` is enough for the Hamilton
+pip install "steadyhand[opentrons]"      # plain `pip install steadyhand` is enough for the Hamilton
 git clone https://github.com/dundysm/steadyhand && cd steadyhand
 steadyhand rehearse examples/bench_test.yaml --robot opentrons-flex   # or opentrons-ot2, or leave --robot out for the Hamilton
 ```
 
-For the OT-2, [docs/robots.md](robots.md) says which Opentrons release still simulates it.
+For the OT-2, run `steadyhand setup-ot2` once first; [docs/robots.md](robots.md) says why.
 
 That writes `steadyhand-out/`. Open `replay.html` to watch what the robot is about to do, and
 keep `report.txt`: it is the prediction your run is compared with.

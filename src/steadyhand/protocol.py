@@ -383,7 +383,7 @@ class _Reader:
             f"{where}.type",
             f"{body.get('type')!r} is not a plate definition in PyLabRobot{_other_case(str(body.get('type')))}. "
             "Opentrons load names can be used "
-            "once Opentrons' software is installed: pip install 'steadyhand[opentrons]'",
+            "once Opentrons' software is installed: pip install \"steadyhand[opentrons]\"",
           )
         continue
       wells = plate.get_all_items()

@@ -34,7 +34,6 @@ from __future__ import annotations
 import io
 import json
 import math
-import os
 import re
 import subprocess
 import tempfile
@@ -43,6 +42,8 @@ from itertools import combinations
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
+from .ot2_setup import OT2_SIMULATOR, SET_UP
+from .ot2_setup import simulator as ot2_simulator
 from .protocol import EPS, Check, Labware, Problem, Protocol
 
 # ---------------------------------------------------------------- the robots
@@ -1068,8 +1069,6 @@ def emit(planned: OpentronsPlan, *, source: str = "") -> str:
 
 # ---------------------------------------------------------------- Opentrons' own simulator
 
-OT2_SIMULATOR = "STEADYHAND_OT2_SIMULATE"  # environment variable: an opentrons_simulate that still takes OT-2 files
-
 
 @dataclass
 class Simulation:
@@ -1153,7 +1152,7 @@ def simulate(script: str, profile: Profile) -> Simulation:
       result.ran, result.error = True, _reason(str(error), script)
       return result
 
-  command = os.environ.get(OT2_SIMULATOR if profile is OT2 else "", "")
+  command = ot2_simulator() if profile is OT2 else ""
   if command:
     with tempfile.TemporaryDirectory() as folder:
       path = Path(folder) / "protocol.py"
@@ -1174,11 +1173,11 @@ def simulate(script: str, profile: Profile) -> Simulation:
   elif simulator is None:
     result.why_not = (
       "Opentrons' software is not installed here, so nothing simulated the protocol. "
-      "Install it with: pip install 'steadyhand[opentrons]'"
+      'Install it with: pip install "steadyhand[opentrons]"'
     )
   else:
     result.why_not = (
       f"{result.by} no longer simulates OT-2 protocols; Opentrons moved the OT-2 to its own software. "
-      f"Install opentrons==9.0.0 in a separate environment and set {OT2_SIMULATOR} to its opentrons_simulate."
+      f"{SET_UP}"
     )
   return result

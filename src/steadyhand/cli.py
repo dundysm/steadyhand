@@ -73,7 +73,7 @@ def _faults(args: argparse.Namespace) -> int:
     from .opentrons_robots import PROFILES, opentrons_installed
 
     if not opentrons_installed():
-      print("steadyhand faults: this needs Opentrons' labware definitions: pip install 'steadyhand[opentrons]'")
+      print("steadyhand faults: this needs Opentrons' labware definitions: pip install \"steadyhand[opentrons]\"")
       return 1
     report = run_on(PROFILES[args.robot])
   else:
@@ -207,7 +207,7 @@ def _rehearse_opentrons(planned, args: argparse.Namespace) -> int:
     _write(physics, out, kept, not args.no_render, planned.protocol.name)
   else:
     print("steadyhand rehearsal: NOT RUN")
-    print("  The physics replay needs Opentrons' labware definitions. Install them with: pip install 'steadyhand[opentrons]'")
+    print("  The physics replay needs Opentrons' labware definitions. Install them with: pip install \"steadyhand[opentrons]\"")
   result = simulate(script, planned.profile)
   print(result.report())
   out.mkdir(parents=True, exist_ok=True)
@@ -294,6 +294,22 @@ def _robots(args: argparse.Namespace) -> int:
     print("  rehearse checks:")
     for line in robot.rehearsal:
       print(f"    - {line}")
+  return 0
+
+
+def _setup_ot2(args: argparse.Namespace) -> int:
+  from .ot2_setup import OT2_SIMULATOR, RELEASE, SetupFailed, folder, set_up, simulator
+
+  print(f"setting up opentrons {RELEASE} for OT-2 protocols in {folder()}; this can take a few minutes", flush=True)
+  try:
+    program = set_up(args.python)
+  except SetupFailed as error:
+    print("steadyhand setup-ot2: FAIL")
+    print(f"  {error}")
+    return 1
+  print("steadyhand setup-ot2: OK  rehearse now takes OT-2 protocols")
+  if simulator() != str(program):
+    print(f"  {OT2_SIMULATOR} is set and comes first: {simulator()}")
   return 0
 
 
@@ -425,6 +441,10 @@ def main(argv: Optional[List[str]] = None) -> int:
 
   robots = commands.add_parser("robots", help="list the robots a protocol can be planned for")
   robots.set_defaults(run=_robots)
+
+  setup_ot2 = commands.add_parser("setup-ot2", help="install, once, the Opentrons release that still takes OT-2 protocols")
+  setup_ot2.add_argument("--python", help="the Python 3.10, 3.11 or 3.12 to build it on; default: this one, or one found here")
+  setup_ot2.set_defaults(run=_setup_ot2)
 
   rehearse_ = commands.add_parser(
     "rehearse", help="check and plan a protocol, then run the plan through everything that can check it off the robot"

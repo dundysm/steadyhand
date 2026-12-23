@@ -36,12 +36,14 @@ and the NEST 1-well 195 mL and 12-well 15 mL reservoirs. A test compares every w
 each pair. Plates with fewer than eight rows are worked one well at a time. Any other PyLabRobot plate is
 refused for an Opentrons robot, by name.
 
-**Simulating.** `pip install 'steadyhand[opentrons]'` brings Opentrons' software. Its simulator
-does not load on Python 3.10, where one of its own dependencies refuses; steadyhand's tests run on
+**Simulating.** `pip install "steadyhand[opentrons]"` brings Opentrons' software. Its simulator
+does not load on Python 3.10 or 3.11, where one of its own dependencies refuses; steadyhand's tests run on
 3.10, 3.12 and 3.13, and everything else here works on all three. Its current
 releases simulate Flex protocols only: Opentrons moved the OT-2 to its own software line. To
-simulate an OT-2 protocol, install `opentrons==9.0.0` in a separate environment and set
-`STEADYHAND_OT2_SIMULATE` to its `opentrons_simulate`; without that, `rehearse` writes the protocol,
+simulate an OT-2 protocol, run `steadyhand setup-ot2` once, on a machine with Python 3.10, 3.11 or 3.12.
+It installs `opentrons==9.0.0` in an environment of its own under `~/.steadyhand` (or the folder
+`STEADYHAND_HOME` names), and `rehearse` finds it there. To use an environment you keep yourself,
+set `STEADYHAND_OT2_SIMULATE` to its `opentrons_simulate`; that comes first. Without either, `rehearse` writes the protocol,
 says nothing simulated it, and exits with status 1.
 
 **The replay on an Opentrons deck.** Every well and tip position, well depth and shape, labware

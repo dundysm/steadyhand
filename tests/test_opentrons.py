@@ -487,7 +487,7 @@ def test_an_ot2_protocol_is_simulated_only_where_a_simulator_still_takes_it(monk
   monkeypatch.delenv(ot.OT2_SIMULATOR, raising=False)
   alone = ot.simulate(script, ot.OT2)
   if not alone.ran:  # the Opentrons release installed here has dropped the OT-2
-    assert not alone.ok and "NOT RUN" in alone.report() and ot.OT2_SIMULATOR in alone.why_not
+    assert not alone.ok and "NOT RUN" in alone.report() and "steadyhand setup-ot2" in alone.why_not
   older = os.environ.get(ot.OT2_SIMULATOR)
   if older:
     monkeypatch.setenv(ot.OT2_SIMULATOR, older)
@@ -521,7 +521,7 @@ def test_without_opentrons_software_a_file_with_twins_still_plans_and_emits_for_
   # An Opentrons load name cannot be looked up, and the reader says what would let it.
   with pytest.raises(ProtocolError) as refused:
     loads(DILUTION)
-  assert "pip install 'steadyhand[opentrons]'" in str(refused.value)
+  assert 'pip install "steadyhand[opentrons]"' in str(refused.value)
 
 
 @pytest.mark.skipif(not simulator_here(), reason="Opentrons' simulator is not installed")
