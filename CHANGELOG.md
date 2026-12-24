@@ -3,6 +3,20 @@
 Releases since 0.26.0, newest first, as their release notes were written. Earlier versions are in the
 commit log, and the measurements behind every claim are in [evals/RESULTS.md](evals/RESULTS.md).
 
+## 0.47.0 (2026-12-23)
+
+**one command for ot-2 protocols, and it works on windows**
+
+`steadyhand setup-ot2`, run once, installs the opentrons release that still takes ot-2 protocols in an environment of its own; `rehearse` finds it there by itself. before this an ot-2 protocol stopped with an error until you had built that environment by hand
+
+- use python 3.12 for opentrons protocols: opentrons' current release does not load on 3.10 or 3.11, and on 3.13 pip has to compile the numpy it needs; where it does not load, `rehearse` now says so
+- windows: a full path such as `C:\Users\me\new.yaml` was copied into the program `rehearse` and `emit` write, and python could not read it; if you wrote a program from one with 0.46.0 or earlier, write it again
+- windows: an ot-2 environment named by `STEADYHAND_OT2_SIMULATE` is now used to analyse protocols, and every file is read and written as utf-8
+- install commands use double quotes, which the windows command prompt needs
+- `examples/opentrons/ot2_transfer.py` is a small ot-2 protocol with nothing wrong in it, to try an installation on
+- the readme's steps now run on linux, windows and mac for every pull request
+- caveats: no check of a protocol has changed since 0.46.0; nothing has been compared with a real robot; 264 tests
+
 ## 0.46.0 (2026-12-22)
 
 **tried on opentrons' whole protocol library**

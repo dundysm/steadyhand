@@ -88,8 +88,10 @@ def test_command_model_pipes_the_conversation_through_a_command(tmp_path):
   script.write_text("import sys\nprompt = sys.stdin.read()\nprint('GOT', len(prompt), '[user]' in prompt)\n")
   reply = command_model(f"{sys.executable} {script}")([{"role": "user", "content": "hello"}])
   assert reply.startswith("GOT") and reply.strip().endswith("True")
+  failing = tmp_path / "failing.py"
+  failing.write_text("import sys; sys.exit(3)")
   with pytest.raises(ModelError):
-    command_model(f"{sys.executable} -c 'import sys; sys.exit(3)'")([{"role": "user", "content": "x"}])
+    command_model(f"{sys.executable} {failing}")([{"role": "user", "content": "x"}])
 
 
 @pytest.fixture

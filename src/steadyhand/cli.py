@@ -29,9 +29,9 @@ def _keeper() -> Tuple[dict, Callable]:
 
 def _write(result: Rehearsal, out: Path, kept: dict, render: bool, title: str = "") -> None:
   out.mkdir(parents=True, exist_ok=True)
-  (out / "scene.xml").write_text(result.scene_xml)
-  (out / "report.json").write_text(json.dumps(result.to_dict(), indent=2) + "\n")
-  (out / "report.txt").write_text(result.report() + "\n")
+  (out / "scene.xml").write_text(result.scene_xml, encoding="utf-8")
+  (out / "report.json").write_text(json.dumps(result.to_dict(), indent=2) + "\n", encoding="utf-8")
+  (out / "report.txt").write_text(result.report() + "\n", encoding="utf-8")
   (out / "replay.html").write_text(result.replay_html(title), encoding="utf-8")
   print(f"wrote {out / 'scene.xml'}, {out / 'report.json'}, {out / 'report.txt'}")
   print(f"open {out / 'replay.html'} in a browser to watch the run")
@@ -73,7 +73,7 @@ def _faults(args: argparse.Namespace) -> int:
     from .opentrons_robots import PROFILES, opentrons_installed
 
     if not opentrons_installed():
-      print("steadyhand faults: this needs Opentrons' labware definitions: pip install 'steadyhand[opentrons]'")
+      print("steadyhand faults: this needs Opentrons' labware definitions: pip install \"steadyhand[opentrons]\"")
       return 1
     report = run_on(PROFILES[args.robot])
   else:
@@ -207,14 +207,14 @@ def _rehearse_opentrons(planned, args: argparse.Namespace) -> int:
     _write(physics, out, kept, not args.no_render, planned.protocol.name)
   else:
     print("steadyhand rehearsal: NOT RUN")
-    print("  The physics replay needs Opentrons' labware definitions. Install them with: pip install 'steadyhand[opentrons]'")
+    print("  The physics replay needs Opentrons' labware definitions. Install them with: pip install \"steadyhand[opentrons]\"")
   result = simulate(script, planned.profile)
   print(result.report())
   out.mkdir(parents=True, exist_ok=True)
-  (out / "protocol.py").write_text(script)
-  (out / "simulator.json").write_text(json.dumps(result.to_dict(), indent=2) + "\n")
-  (out / "run_log.txt").write_text("\n".join(result.log) + "\n")
-  with (out / "report.txt").open("a") as report:
+  (out / "protocol.py").write_text(script, encoding="utf-8")
+  (out / "simulator.json").write_text(json.dumps(result.to_dict(), indent=2) + "\n", encoding="utf-8")
+  (out / "run_log.txt").write_text("\n".join(result.log) + "\n", encoding="utf-8")
+  with (out / "report.txt").open("a", encoding="utf-8") as report:
     report.write(result.report() + "\n")
   print(f"wrote {out / 'simulator.json'}, {out / 'run_log.txt'}")
   passed = physics is not None and physics.ok and result.ok
@@ -249,11 +249,11 @@ def _rehearse_import(args: argparse.Namespace) -> int:
   print(result.report())
   out = Path(args.out)
   _write(result, out, kept, not args.no_render, imported.name)
-  with (out / "report.txt").open("w") as report:
+  with (out / "report.txt").open("w", encoding="utf-8") as report:
     report.write(imported.report() + "\n" + result.report() + "\n")
   document = result.to_dict()
   document["import"] = imported.to_dict()
-  (out / "report.json").write_text(json.dumps(document, indent=2) + "\n")
+  (out / "report.json").write_text(json.dumps(document, indent=2) + "\n", encoding="utf-8")
   return 0 if imported.ok and result.ok else 1
 
 
@@ -280,7 +280,7 @@ def _rehearse(args: argparse.Namespace) -> int:
   out = Path(args.out)
   _write(result, out, kept, not args.no_render, planned.protocol.name)
   if result.ok:
-    (out / "protocol.py").write_text(emit(planned, source=args.file))
+    (out / "protocol.py").write_text(emit(planned, source=args.file), encoding="utf-8")
     print(f"wrote {out / 'protocol.py'}")
   return 0 if result.ok else 1
 
@@ -297,6 +297,22 @@ def _robots(args: argparse.Namespace) -> int:
   return 0
 
 
+def _setup_ot2(args: argparse.Namespace) -> int:
+  from .ot2_setup import OT2_SIMULATOR, RELEASE, SetupFailed, folder, set_up, simulator
+
+  print(f"setting up opentrons {RELEASE} for OT-2 protocols in {folder()}; this can take a few minutes", flush=True)
+  try:
+    program = set_up(args.python)
+  except SetupFailed as error:
+    print("steadyhand setup-ot2: FAIL")
+    print(f"  {error}")
+    return 1
+  print("steadyhand setup-ot2: OK  rehearse now takes OT-2 protocols")
+  if simulator() != str(program):
+    print(f"  {OT2_SIMULATOR} is set and comes first: {simulator()}")
+  return 0
+
+
 def _emit(args: argparse.Namespace) -> int:
   found = _planned(args.file, args.plan, args.robot, getattr(args, "gripper", False))
   if found is None:
@@ -304,7 +320,7 @@ def _emit(args: argparse.Namespace) -> int:
   robot, planned = found
   script = robot.emit(planned, source=args.file)
   if args.output:
-    Path(args.output).write_text(script)
+    Path(args.output).write_text(script, encoding="utf-8")
     print(f"wrote {args.output}")
   else:
     print(script)
@@ -353,7 +369,7 @@ def _draft(args: argparse.Namespace) -> int:
     print(f"steadyhand draft: {error}")
     return 1
 
-  Path(args.output).write_text(result.text)
+  Path(args.output).write_text(result.text, encoding="utf-8")
   asked = "once" if result.rounds == 1 else f"{result.rounds} times"
   print(f"steadyhand draft: {'PASS' if result.ok else 'FAIL'}  the model was asked {asked}")
   if result.checked is not None:
@@ -425,6 +441,10 @@ def main(argv: Optional[List[str]] = None) -> int:
 
   robots = commands.add_parser("robots", help="list the robots a protocol can be planned for")
   robots.set_defaults(run=_robots)
+
+  setup_ot2 = commands.add_parser("setup-ot2", help="install, once, the Opentrons release that still takes OT-2 protocols")
+  setup_ot2.add_argument("--python", help="the Python 3.10, 3.11 or 3.12 to build it on; default: this one, or one found here")
+  setup_ot2.set_defaults(run=_setup_ot2)
 
   rehearse_ = commands.add_parser(
     "rehearse", help="check and plan a protocol, then run the plan through everything that can check it off the robot"

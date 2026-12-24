@@ -74,8 +74,18 @@ something is wrong, so it can gate a script or a CI job.
 ## Already have an Opentrons protocol?
 
 ```bash
-pip install 'steadyhand[opentrons]'
+pip install "steadyhand[opentrons]"
 steadyhand rehearse my_protocol.py
+```
+
+Use Python 3.12 for this. Opentrons' current software does not load on 3.10 or 3.11, and on 3.13 pip
+has to compile the numpy it needs, which takes minutes and a C compiler.
+
+For OT-2 protocols, run this once as well. Current Opentrons releases take Flex protocols only, so it
+puts the one that still takes the OT-2 in an environment of its own:
+
+```bash
+steadyhand setup-ot2
 ```
 
 Any Python protocol for a Flex or an OT-2, whoever wrote it. Opentrons' own analysis turns it into

@@ -3,7 +3,7 @@
 # Rehearse an Opentrons protocol you already have
 
 ```bash
-pip install 'steadyhand[opentrons]'
+pip install "steadyhand[opentrons]"
 steadyhand rehearse my_protocol.py
 ```
 
@@ -113,9 +113,9 @@ A well the protocol does declare is held to what it declares.
   as needed. They go to Opentrons' analysis and to the replay.
 - **A saved analysis.** `steadyhand rehearse analysis.json` reads an analysis you already have,
   such as the output of `python -m opentrons.cli analyze --json-output`.
-- **OT-2 protocols.** Current Opentrons releases analyse Flex protocols only. Set
-  `STEADYHAND_OT2_SIMULATE` as [docs/robots.md](robots.md) describes and OT-2 protocols are
-  analysed by that release.
+- **OT-2 protocols.** Current Opentrons releases analyse Flex protocols only. Run
+  `steadyhand setup-ot2` once and OT-2 protocols are analysed by the release that still takes them;
+  [docs/robots.md](robots.md) says where it goes and how to use your own.
 
 ## What it does not do yet
 

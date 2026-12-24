@@ -34,7 +34,6 @@ from __future__ import annotations
 import io
 import json
 import math
-import os
 import re
 import subprocess
 import tempfile
@@ -43,7 +42,9 @@ from itertools import combinations
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
-from .protocol import EPS, Check, Labware, Problem, Protocol
+from .ot2_setup import OT2_SIMULATOR, SET_UP
+from .ot2_setup import simulator as ot2_simulator
+from .protocol import EPS, Check, Labware, Problem, Protocol, in_docstring
 
 # ---------------------------------------------------------------- the robots
 
@@ -161,7 +162,7 @@ def shipped_labware(load_name: str) -> Optional[Dict[str, Any]]:
     root = _definitions()
     if root is not None and re.fullmatch(r"[a-z0-9_.]+", load_name) and (root / load_name).is_dir():
       versions = sorted((p for p in (root / load_name).glob("*.json") if p.stem.isdigit()), key=lambda p: int(p.stem))
-      body = json.loads(versions[-1].read_text()) if versions else {}
+      body = json.loads(versions[-1].read_text(encoding="utf-8")) if versions else {}
       columns = body.get("ordering") or []
       kind = body.get("parameters", {}).get("format")
       sizes = {len(column) for column in columns}
@@ -391,7 +392,7 @@ def _latest(load_name: str) -> Optional[dict]:
   if root is None or not (root / load_name).is_dir():
     return None
   versions = sorted((p for p in (root / load_name).glob("*.json") if p.stem.isdigit()), key=lambda p: int(p.stem))
-  return json.loads(versions[-1].read_text()) if versions else None
+  return json.loads(versions[-1].read_text(encoding="utf-8")) if versions else None
 
 
 def block_overlap(load_name: str) -> Optional[float]:
@@ -413,7 +414,7 @@ def engage_height(load_name: str) -> Optional[float]:
   if root is None or not (root / load_name).is_dir():
     return None
   versions = sorted((p for p in (root / load_name).glob("*.json") if p.stem.isdigit()), key=lambda p: int(p.stem))
-  height = json.loads(versions[-1].read_text()).get("parameters", {}).get("magneticModuleEngageHeight") if versions else None
+  height = json.loads(versions[-1].read_text(encoding="utf-8")).get("parameters", {}).get("magneticModuleEngageHeight") if versions else None
   return float(height) if height else None
 
 
@@ -985,9 +986,9 @@ def emit(planned: OpentronsPlan, *, source: str = "") -> str:
 
   profile, protocol = planned.profile, planned.protocol
   lines = [
-    f'"""{protocol.name}',
+    f'"""{in_docstring(protocol.name)}',
     "",
-    f"Written by steadyhand {__version__}" + (f" from {source}" if source else "") + f" for an {profile.title}.",
+    f"Written by steadyhand {__version__}" + (f" from {in_docstring(source)}" if source else "") + f" for an {profile.title}.",
     "Change the protocol file and write this again; edits made here are lost.",
     '"""',
     "",
@@ -1067,8 +1068,6 @@ def emit(planned: OpentronsPlan, *, source: str = "") -> str:
 
 
 # ---------------------------------------------------------------- Opentrons' own simulator
-
-OT2_SIMULATOR = "STEADYHAND_OT2_SIMULATE"  # environment variable: an opentrons_simulate that still takes OT-2 files
 
 
 @dataclass
@@ -1153,11 +1152,11 @@ def simulate(script: str, profile: Profile) -> Simulation:
       result.ran, result.error = True, _reason(str(error), script)
       return result
 
-  command = os.environ.get(OT2_SIMULATOR if profile is OT2 else "", "")
+  command = ot2_simulator() if profile is OT2 else ""
   if command:
     with tempfile.TemporaryDirectory() as folder:
       path = Path(folder) / "protocol.py"
-      path.write_text(script)
+      path.write_text(script, encoding="utf-8")
       try:
         done = subprocess.run([command, str(path)], capture_output=True, text=True, timeout=1800)
       except (OSError, subprocess.TimeoutExpired) as error:
@@ -1174,11 +1173,11 @@ def simulate(script: str, profile: Profile) -> Simulation:
   elif simulator is None:
     result.why_not = (
       "Opentrons' software is not installed here, so nothing simulated the protocol. "
-      "Install it with: pip install 'steadyhand[opentrons]'"
+      'Install it with: pip install "steadyhand[opentrons]"'
     )
   else:
     result.why_not = (
       f"{result.by} no longer simulates OT-2 protocols; Opentrons moved the OT-2 to its own software. "
-      f"Install opentrons==9.0.0 in a separate environment and set {OT2_SIMULATOR} to its opentrons_simulate."
+      f"{SET_UP}"
     )
   return result

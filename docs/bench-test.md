@@ -35,12 +35,12 @@ food dye to see.
 ## Run it
 
 ```bash
-pip install 'steadyhand[opentrons]'      # plain `pip install steadyhand` is enough for the Hamilton
+pip install "steadyhand[opentrons]"      # plain `pip install steadyhand` is enough for the Hamilton
 git clone https://github.com/dundysm/steadyhand && cd steadyhand
 steadyhand rehearse examples/bench_test.yaml --robot opentrons-flex   # or opentrons-ot2, or leave --robot out for the Hamilton
 ```
 
-For the OT-2, [docs/robots.md](robots.md) says which Opentrons release still simulates it.
+For the OT-2, run `steadyhand setup-ot2` once first; [docs/robots.md](robots.md) says why.
 
 That writes `steadyhand-out/`. Open `replay.html` to watch what the robot is about to do, and
 keep `report.txt`: it is the prediction your run is compared with.
@@ -48,6 +48,9 @@ keep `report.txt`: it is the prediction your run is compared with.
 - **Opentrons.** Import `steadyhand-out/protocol.py` in the Opentrons App like any Python
   protocol, set the deck up as the app shows it, and check it matches the plan steadyhand
   printed. Run your usual labware checks before you start.
+  The program expects the 8-channel pipette on the left mount and, on the Flex, the trash bin in
+  slot A3; the app says so when it analyses the file if your robot differs. If you change either
+  in `protocol.py`, say so in your report: the rehearsal was of the file as written.
 - **Hamilton.** `protocol.py` is a PyLabRobot script, so the STARlet has to be set up to be
   driven by PyLabRobot and not by Venus. If it is not, this run is not a quick one, and a
   report from an Opentrons robot is just as useful.

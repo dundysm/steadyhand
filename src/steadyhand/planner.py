@@ -37,7 +37,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import yaml
 
-from .protocol import EPS, WASTE, Check, Move, Problem, Protocol, ProtocolError, Well, check
+from .protocol import EPS, WASTE, Check, Move, Problem, Protocol, ProtocolError, Well, check, in_docstring
 from .record import RecordingBackend
 from .replay import Rehearsal, rehearse
 
@@ -1208,9 +1208,9 @@ def emit(planned: Plan, *, source: str = "") -> str:
   )
   carriers = sorted({p.carrier_type for p in planned.placements})
   lines = [
-    f'"""{planned.protocol.name}',
+    f'"""{in_docstring(planned.protocol.name)}',
     "",
-    f"Written by steadyhand {__version__}" + (f" from {source}." if source else "."),
+    f"Written by steadyhand {__version__}" + (f" from {in_docstring(source)}." if source else "."),
     "Change the protocol file and write this again; edits made here are lost.",
     '"""',
     "",

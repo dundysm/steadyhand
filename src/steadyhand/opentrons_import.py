@@ -19,7 +19,6 @@ from __future__ import annotations
 
 import json
 import math
-import os
 import re
 import subprocess
 import sys
@@ -31,7 +30,9 @@ from functools import lru_cache
 from pathlib import Path
 from typing import AbstractSet, Any, Dict, List, NamedTuple, Optional, Sequence, Set, Tuple
 
-from .opentrons_robots import FLEX, OT2, OT2_SIMULATOR, Profile, _definitions
+from .opentrons_robots import FLEX, OT2, Profile, _definitions
+from .ot2_setup import SET_UP, python_beside
+from .ot2_setup import simulator as ot2_simulator
 from .record import RecordingBackend, Step
 from .replay import Rehearsal, is_waste, rehearse
 
@@ -218,11 +219,10 @@ def _interpreters() -> List[Tuple[str, str]]:
   found = []
   if _definitions() is not None:
     found.append((sys.executable, "this environment"))
-  older = os.environ.get(OT2_SIMULATOR, "")
-  if older:
-    beside = Path(older).parent / "python"
-    if beside.exists():
-      found.append((str(beside), f"the environment {OT2_SIMULATOR} names"))
+  older = ot2_simulator()
+  beside = python_beside(older) if older else None
+  if beside is not None:
+    found.append((str(beside), "the environment kept for the OT-2"))
   return found
 
 
@@ -233,7 +233,7 @@ def analyse(path: Path, labware: Sequence[Path] = (), timeout: float = 900.0) ->
   """
   interpreters = _interpreters()
   if not interpreters:
-    raise ImportFailed("Opentrons' software is needed to analyse a protocol: pip install 'steadyhand[opentrons]'")
+    raise ImportFailed("Opentrons' software is needed to analyse a protocol: pip install \"steadyhand[opentrons]\"")
   said = ""
   path, labware = Path(path).resolve(), [Path(item).resolve() for item in labware]  # the analysis runs in a folder of its own
   if not path.exists():
@@ -250,7 +250,7 @@ def analyse(path: Path, labware: Sequence[Path] = (), timeout: float = 900.0) ->
         version = subprocess.run(
           [python, "-c", "import opentrons; print(opentrons.__version__)"], capture_output=True, text=True, cwd=folder
         ).stdout.strip()
-        doc = json.loads(out.read_text())
+        doc = json.loads(out.read_text(encoding="utf-8"))
         doc[KEPT] = kept.exists()
         return doc, f"opentrons {version}" if version else where
       said = (ran.stderr or ran.stdout).strip().splitlines()[-1] if (ran.stderr or ran.stdout).strip() else ""
@@ -258,8 +258,13 @@ def analyse(path: Path, labware: Sequence[Path] = (), timeout: float = 900.0) ->
         break
   if "OT-2" in said:
     raise ImportFailed(
-      "This is an OT-2 protocol, and current Opentrons releases analyse Flex protocols only. Install "
-      f"opentrons==9.0.0 in a separate environment and set {OT2_SIMULATOR} to its opentrons_simulate."
+      "This is an OT-2 protocol, and current Opentrons releases analyse Flex protocols only. "
+      f"{SET_UP}"
+    )
+  if "typed-dict" in said:  # one of its dependencies asks for Python 3.12 or a different TypedDict
+    raise ImportFailed(
+      f"Opentrons' software does not load on Python {sys.version_info[0]}.{sys.version_info[1]}. "
+      "Install steadyhand in a Python 3.12 environment"
     )
   raise ImportFailed(f"Opentrons' analysis gave nothing back: {said or 'no reason given'}")
 
@@ -282,7 +287,7 @@ def _definition(uri: str, custom: Dict[str, Dict[str, Any]]) -> Optional[Dict[st
   for schema in (root, root.parent / "3"):
     file = schema / load_name / f"{version}.json"
     if file.exists():
-      return json.loads(file.read_text())
+      return json.loads(file.read_text(encoding="utf-8"))
   return None
 
 
@@ -292,7 +297,7 @@ def custom_definitions(files: Sequence[Path]) -> Dict[str, Dict[str, Any]]:
   for given in files:
     for file in sorted(given.rglob("*.json")) if given.is_dir() else [given]:
       try:
-        body = json.loads(file.read_text())
+        body = json.loads(file.read_text(encoding="utf-8"))
         uri = f"{body['namespace']}/{body['parameters']['loadName']}/{body['version']}"
       except (ValueError, KeyError, TypeError, OSError):
         continue
@@ -1208,7 +1213,7 @@ def load(path: Path, labware: Sequence[Path] = ()) -> Imported:
   custom = custom_definitions(list(labware))
   if path.suffix == ".json":
     try:
-      doc = json.loads(path.read_text())
+      doc = json.loads(path.read_text(encoding="utf-8"))
     except ValueError as error:
       raise ImportFailed(f"{path} is not JSON: {error}") from None
     if not isinstance(doc, dict) or "commands" not in doc or "robotType" not in doc:

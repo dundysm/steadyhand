@@ -1,5 +1,6 @@
 """The same protocol file planned for an Opentrons Flex and an OT-2, and timed waits on every robot."""
 
+import ast
 import json
 import os
 import warnings
@@ -487,7 +488,7 @@ def test_an_ot2_protocol_is_simulated_only_where_a_simulator_still_takes_it(monk
   monkeypatch.delenv(ot.OT2_SIMULATOR, raising=False)
   alone = ot.simulate(script, ot.OT2)
   if not alone.ran:  # the Opentrons release installed here has dropped the OT-2
-    assert not alone.ok and "NOT RUN" in alone.report() and ot.OT2_SIMULATOR in alone.why_not
+    assert not alone.ok and "NOT RUN" in alone.report() and "steadyhand setup-ot2" in alone.why_not
   older = os.environ.get(ot.OT2_SIMULATOR)
   if older:
     monkeypatch.setenv(ot.OT2_SIMULATOR, older)
@@ -521,7 +522,16 @@ def test_without_opentrons_software_a_file_with_twins_still_plans_and_emits_for_
   # An Opentrons load name cannot be looked up, and the reader says what would let it.
   with pytest.raises(ProtocolError) as refused:
     loads(DILUTION)
-  assert "pip install 'steadyhand[opentrons]'" in str(refused.value)
+  assert 'pip install "steadyhand[opentrons]"' in str(refused.value)
+
+
+def test_a_windows_path_or_a_quote_in_the_name_leaves_the_program_one_python_can_read():
+  from steadyhand import planner
+
+  text, source = WAITS.replace("name: waits", "name: 'the \"long\" one'"), r"C:\Users\me\new.yaml"
+  for script in (ot.emit(planned_from(text, ot.OT2), source=source), planner.emit(planner.plan(checked_from(text)), source=source)):
+    said = ast.get_docstring(ast.parse(script))
+    assert source in said and said.startswith('the "long" one')
 
 
 @pytest.mark.skipif(not simulator_here(), reason="Opentrons' simulator is not installed")
