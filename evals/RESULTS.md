@@ -41,8 +41,10 @@ All 833 with partial tip pick-up: 472 clean, 298 with findings, 27 followed in p
   out, and would be better as a note. They are `00f7b1_part5`, `090c2e`, `18d6a1`, `6f4e2c`,
   `dynabeads_plate_prep_1` and `onsite-circlelabs`. A pause that asks for a new plate is not acted on.
 - **Partial tip pick-up:** 33 of the 60 that 0.46.0 followed in part are now followed to the end, 19 of
-  them clean and 14 with findings. No other protocol changed its result. The 14 have not been read
-  against the source.
+  them clean and 14 with findings. No other protocol changed its result. Of the 14, read
+  against the source, 10 have a problem worth fixing, 2 are true but minor and 2 are false alarms. In 2 of
+  the 10 the lines about empty channels are wrong, and in one the problem is reported as another. Each one,
+  and what is wrong in the replay, is in [library/read.md](library/read.md).
 - **Still followed in part, 27:** 17 send 8 channels to labware that does not take them, 7 go to a place
   where the replay has no tip left, and 3 go to a plate joined to its adapter.
 
