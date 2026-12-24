@@ -21,10 +21,21 @@
   <img src="docs/rehearsal.gif" alt="An 8-channel head draws buffer from a reservoir and fills a 96-well plate column by column on a Hamilton STARlet deck, in the physics scene the rehearsal runs in" width="820">
 </p>
 
-Write what you want done in a short protocol file that names no robot, or have a language model
-draft that file from your notes or a kit manual. steadyhand checks that the liquid adds up, plans
-the run for the robot you pick, replays every move in a [MuJoCo](https://mujoco.org) scene built
-from the same deck, and writes the program that does exactly what was rehearsed.
+Lab robots move small amounts of liquid between plates by following a script, and they do exactly
+what the script says. If it asks a well for more than the well holds, the robot draws air and
+nothing warns you: the plate looks normal and the result is wrong. steadyhand runs the script on a
+virtual copy of the robot first. It keeps count of what every well holds, replays every move in a
+[MuJoCo](https://mujoco.org) physics scene built from the same deck, and says what would go wrong,
+on a laptop, before any liquid is used.
+
+There are two ways in:
+
+- **You already have an Opentrons protocol.** `steadyhand rehearse my_protocol.py` checks it as it
+  is. [Start here](#already-have-an-opentrons-protocol).
+- **You are starting from notes or a kit manual.** Write what you want done in a short protocol file
+  that names no robot, or have a language model draft that file. steadyhand checks that the liquid
+  adds up, plans the run for the robot you pick, rehearses it, and writes the program that does
+  exactly what was rehearsed.
 
 <p align="center">
   <picture>
@@ -96,6 +107,11 @@ moves. For wells with no liquid declared it says how much each has to be loaded 
 [docs/opentrons-import.md](docs/opentrons-import.md), and try it on
 [a protocol with three such mistakes](examples/opentrons/three_mistakes.py).
 
+Run on all 833 protocols in Opentrons' public library, it has findings in 298. Of 24 such protocols
+read against the source, 13 had a problem worth fixing, such as 24 mL drawn from a trough well that
+holds 22 mL, so read a finding before you act on it. The runs are in
+[evals/RESULTS.md](evals/RESULTS.md) and the 24 readings in [evals/library/read.md](evals/library/read.md).
+
 ## Help wanted
 
 Everything here is simulation so far, and the drafts have only been read by the project. Three
@@ -154,7 +170,9 @@ A dry run that passes says little unless you know what it would have failed on.
 | --- | --- |
 | Known mistakes planted in a working protocol, and stopped | 24 of 26 on the Hamilton, 18 of 21 on the Flex and on the OT-2 |
 | Drafts from manufacturers' kit manuals that stand as rehearsed programs with no hand edits | 232 of 267, from 108 manuals in eighteen sets |
-| Automated tests | 263 |
+| Opentrons' public library, all 833 protocols, rehearsed as they are | 472 clean, 298 with findings, 27 followed in part, 36 that Opentrons' analysis rejects |
+| Protocols with findings read against the source | 13 of 24 had a problem worth fixing |
+| Automated tests | 270 |
 | Runs compared with a real robot | none yet |
 
 `steadyhand faults` runs the first row yourself; the tables are in [docs/faults.md](docs/faults.md)
