@@ -3,6 +3,20 @@
 Releases since 0.26.0, newest first, as their release notes were written. Earlier versions are in the
 commit log, and the measurements behind every claim are in [evals/RESULTS.md](evals/RESULTS.md).
 
+## 0.48.0 (2026-12-24)
+
+**8-channel pipettes that take fewer than 8 tips**
+
+`steadyhand rehearse my_protocol.py` now follows an 8-channel pipette that picks up part of a column of tips; before, the replay stopped there
+
+- both ways of writing it are followed: `configure_nozzle_layout`, and the older one of sending the back channel to the last rows of a rack
+- the channels with no tip go along and are checked too: into labware that is too tall beside the well, or down on tips in the rack in front, which they would take as well
+- a full column that the other pipette has already taken a tip from is a problem
+- 8 channels are now followed into any labware whose wells stand where they come down, not only plates of 8 or 16 rows
+- on all 833 protocols in opentrons' public library: 33 of the 60 that 0.46.0 followed only in part are now followed to the end, 19 clean and 14 with findings; no other protocol changed its result
+- not followed yet, and said by name: moving labware and the 96-channel pipette; 27 library protocols still stop partway, 17 of them because they send 8 channels to labware that does not take them
+- caveats: the 14 new findings were not read against the source, so some may be false alarms; how high the frame of a tip rack is, is not in opentrons' definitions, so a light touch on one is not reported; nothing has been compared with a real robot; 270 tests
+
 ## 0.47.0 (2026-12-23)
 
 **one command for ot-2 protocols, and it works on windows**
