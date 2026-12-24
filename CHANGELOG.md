@@ -3,6 +3,19 @@
 Releases since 0.26.0, newest first, as their release notes were written. Earlier versions are in the
 commit log, and the measurements behind every claim are in [evals/RESULTS.md](evals/RESULTS.md).
 
+## 0.48.0 (2026-12-24)
+
+**partial tip pick-up is followed**
+
+an opentrons protocol that picks up part of a column of tips with an 8-channel pipette is now followed to the end; in opentrons' public library this was the most common reason a protocol was followed only in part
+
+- both ways it is written are followed: a `configure_nozzle_layout`, and the older way of sending the back channel to the last rows of a rack; tips come from the places that still have one, and only those channels draw and deliver; the report says how often it happened
+- the empty channels go along and are checked for what they run into: labware in the slot in front that is too tall, a tip in the rack in front that they would take too, and a full column from which the other pipette has taken a tip
+- result on the library's 833: 472 clean, 298 with findings, 27 followed in part, 36 that opentrons' analysis rejects; on 0.46.0 it was 453, 284, 60 and 36; 33 of the 60 are now followed to the end, 19 of them clean and 14 with findings, and no other protocol changed its result
+- of the 27 still followed only in part, 17 send 8 channels to labware that does not take them, 7 go to a place where the replay has no tip left, and 3 go to a plate joined to its adapter
+- the readme opens with what the tool is for in plain words, and gives the library result
+- caveats: the 14 new protocols with findings have not been read against the source; an empty channel over a tip rack is only said to hit it when it goes more than 1 mm lower than a channel taking a tip there; the library was run before the 0.47.0 changes were merged in and not again after; nothing has been compared with a real robot; 270 tests
+
 ## 0.47.0 (2026-12-23)
 
 **one command for ot-2 protocols, and it works on windows**
