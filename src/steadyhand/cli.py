@@ -29,9 +29,9 @@ def _keeper() -> Tuple[dict, Callable]:
 
 def _write(result: Rehearsal, out: Path, kept: dict, render: bool, title: str = "") -> None:
   out.mkdir(parents=True, exist_ok=True)
-  (out / "scene.xml").write_text(result.scene_xml)
-  (out / "report.json").write_text(json.dumps(result.to_dict(), indent=2) + "\n")
-  (out / "report.txt").write_text(result.report() + "\n")
+  (out / "scene.xml").write_text(result.scene_xml, encoding="utf-8")
+  (out / "report.json").write_text(json.dumps(result.to_dict(), indent=2) + "\n", encoding="utf-8")
+  (out / "report.txt").write_text(result.report() + "\n", encoding="utf-8")
   (out / "replay.html").write_text(result.replay_html(title), encoding="utf-8")
   print(f"wrote {out / 'scene.xml'}, {out / 'report.json'}, {out / 'report.txt'}")
   print(f"open {out / 'replay.html'} in a browser to watch the run")
@@ -211,10 +211,10 @@ def _rehearse_opentrons(planned, args: argparse.Namespace) -> int:
   result = simulate(script, planned.profile)
   print(result.report())
   out.mkdir(parents=True, exist_ok=True)
-  (out / "protocol.py").write_text(script)
-  (out / "simulator.json").write_text(json.dumps(result.to_dict(), indent=2) + "\n")
-  (out / "run_log.txt").write_text("\n".join(result.log) + "\n")
-  with (out / "report.txt").open("a") as report:
+  (out / "protocol.py").write_text(script, encoding="utf-8")
+  (out / "simulator.json").write_text(json.dumps(result.to_dict(), indent=2) + "\n", encoding="utf-8")
+  (out / "run_log.txt").write_text("\n".join(result.log) + "\n", encoding="utf-8")
+  with (out / "report.txt").open("a", encoding="utf-8") as report:
     report.write(result.report() + "\n")
   print(f"wrote {out / 'simulator.json'}, {out / 'run_log.txt'}")
   passed = physics is not None and physics.ok and result.ok
@@ -249,11 +249,11 @@ def _rehearse_import(args: argparse.Namespace) -> int:
   print(result.report())
   out = Path(args.out)
   _write(result, out, kept, not args.no_render, imported.name)
-  with (out / "report.txt").open("w") as report:
+  with (out / "report.txt").open("w", encoding="utf-8") as report:
     report.write(imported.report() + "\n" + result.report() + "\n")
   document = result.to_dict()
   document["import"] = imported.to_dict()
-  (out / "report.json").write_text(json.dumps(document, indent=2) + "\n")
+  (out / "report.json").write_text(json.dumps(document, indent=2) + "\n", encoding="utf-8")
   return 0 if imported.ok and result.ok else 1
 
 
@@ -280,7 +280,7 @@ def _rehearse(args: argparse.Namespace) -> int:
   out = Path(args.out)
   _write(result, out, kept, not args.no_render, planned.protocol.name)
   if result.ok:
-    (out / "protocol.py").write_text(emit(planned, source=args.file))
+    (out / "protocol.py").write_text(emit(planned, source=args.file), encoding="utf-8")
     print(f"wrote {out / 'protocol.py'}")
   return 0 if result.ok else 1
 
@@ -320,7 +320,7 @@ def _emit(args: argparse.Namespace) -> int:
   robot, planned = found
   script = robot.emit(planned, source=args.file)
   if args.output:
-    Path(args.output).write_text(script)
+    Path(args.output).write_text(script, encoding="utf-8")
     print(f"wrote {args.output}")
   else:
     print(script)
@@ -369,7 +369,7 @@ def _draft(args: argparse.Namespace) -> int:
     print(f"steadyhand draft: {error}")
     return 1
 
-  Path(args.output).write_text(result.text)
+  Path(args.output).write_text(result.text, encoding="utf-8")
   asked = "once" if result.rounds == 1 else f"{result.rounds} times"
   print(f"steadyhand draft: {'PASS' if result.ok else 'FAIL'}  the model was asked {asked}")
   if result.checked is not None:

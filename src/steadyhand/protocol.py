@@ -189,6 +189,11 @@ PAUSE_LENGTH = 200  # characters in what a pause tells the person at the robot
 _ONE_WELL = re.compile(r"(?<![\w/])([A-Za-z_][\w-]*)/([A-Z]{1,2}[0-9]{1,2})(?![\w:])")
 
 
+def in_docstring(text: str) -> str:
+  """Text as it has to be written inside a script's docstring: a Windows path has backslashes in it."""
+  return text.replace("\\", "\\\\").replace('"', '\\"')
+
+
 def _merged(problems: List[Problem]) -> List[Problem]:
   """Fold a problem that repeats well after well into one line that names the wells."""
   merged: List[Problem] = []
@@ -425,7 +430,7 @@ class _Reader:
       self.fail("samples.file", f"cannot find {body['file']} next to the protocol file")
       return {}, str(body["unit"])
     table: Dict[Well, float] = {}
-    with path.open(newline="") as handle:
+    with path.open(newline="", encoding="utf-8-sig") as handle:
       rows = list(csv.DictReader(handle))
     for number, row in enumerate(rows, start=2):  # row 1 is the header
       where = f"samples.file row {number}"
@@ -557,7 +562,7 @@ class _Reader:
 def load(source: Union[str, Path]) -> Protocol:
   """Read a protocol file. Raises ProtocolError listing every problem in it."""
   path = Path(source)
-  return loads(path.read_text(), base=path.parent, path=path)
+  return loads(path.read_text(encoding="utf-8"), base=path.parent, path=path)
 
 
 def loads(text: str, *, base: Optional[Path] = None, path: Optional[Path] = None) -> Protocol:

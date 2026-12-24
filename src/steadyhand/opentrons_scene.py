@@ -60,7 +60,7 @@ def _body(load_name: str) -> Dict[str, Any]:
   if root is None:
     raise RuntimeError("Opentrons' labware definitions are needed for the physics replay: pip install \"steadyhand[opentrons]\"")
   versions = sorted((p for p in (root / load_name).glob("*.json") if p.stem.isdigit()), key=lambda p: int(p.stem))
-  return json.loads(versions[-1].read_text())
+  return json.loads(versions[-1].read_text(encoding="utf-8"))
 
 
 _SHAPES = ("conical", "cuboidal", "spherical")  # the well sections whose volume is worked out here

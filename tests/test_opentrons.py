@@ -1,5 +1,6 @@
 """The same protocol file planned for an Opentrons Flex and an OT-2, and timed waits on every robot."""
 
+import ast
 import json
 import os
 import warnings
@@ -522,6 +523,15 @@ def test_without_opentrons_software_a_file_with_twins_still_plans_and_emits_for_
   with pytest.raises(ProtocolError) as refused:
     loads(DILUTION)
   assert 'pip install "steadyhand[opentrons]"' in str(refused.value)
+
+
+def test_a_windows_path_or_a_quote_in_the_name_leaves_the_program_one_python_can_read():
+  from steadyhand import planner
+
+  text, source = WAITS.replace("name: waits", "name: 'the \"long\" one'"), r"C:\Users\me\new.yaml"
+  for script in (ot.emit(planned_from(text, ot.OT2), source=source), planner.emit(planner.plan(checked_from(text)), source=source)):
+    said = ast.get_docstring(ast.parse(script))
+    assert source in said and said.startswith('the "long" one')
 
 
 @pytest.mark.skipif(not simulator_here(), reason="Opentrons' simulator is not installed")

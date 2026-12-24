@@ -244,7 +244,7 @@ def analyse(path: Path, labware: Sequence[Path] = (), timeout: float = 900.0) ->
         version = subprocess.run(
           [python, "-c", "import opentrons; print(opentrons.__version__)"], capture_output=True, text=True, cwd=folder
         ).stdout.strip()
-        doc = json.loads(out.read_text())
+        doc = json.loads(out.read_text(encoding="utf-8"))
         doc[KEPT] = kept.exists()
         return doc, f"opentrons {version}" if version else where
       said = (ran.stderr or ran.stdout).strip().splitlines()[-1] if (ran.stderr or ran.stdout).strip() else ""
@@ -281,7 +281,7 @@ def _definition(uri: str, custom: Dict[str, Dict[str, Any]]) -> Optional[Dict[st
   for schema in (root, root.parent / "3"):
     file = schema / load_name / f"{version}.json"
     if file.exists():
-      return json.loads(file.read_text())
+      return json.loads(file.read_text(encoding="utf-8"))
   return None
 
 
@@ -291,7 +291,7 @@ def custom_definitions(files: Sequence[Path]) -> Dict[str, Dict[str, Any]]:
   for given in files:
     for file in sorted(given.rglob("*.json")) if given.is_dir() else [given]:
       try:
-        body = json.loads(file.read_text())
+        body = json.loads(file.read_text(encoding="utf-8"))
         uri = f"{body['namespace']}/{body['parameters']['loadName']}/{body['version']}"
       except (ValueError, KeyError, TypeError, OSError):
         continue
@@ -1064,7 +1064,7 @@ def load(path: Path, labware: Sequence[Path] = ()) -> Imported:
   custom = custom_definitions(list(labware))
   if path.suffix == ".json":
     try:
-      doc = json.loads(path.read_text())
+      doc = json.loads(path.read_text(encoding="utf-8"))
     except ValueError as error:
       raise ImportFailed(f"{path} is not JSON: {error}") from None
     if not isinstance(doc, dict) or "commands" not in doc or "robotType" not in doc:

@@ -44,7 +44,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from .ot2_setup import OT2_SIMULATOR, SET_UP
 from .ot2_setup import simulator as ot2_simulator
-from .protocol import EPS, Check, Labware, Problem, Protocol
+from .protocol import EPS, Check, Labware, Problem, Protocol, in_docstring
 
 # ---------------------------------------------------------------- the robots
 
@@ -162,7 +162,7 @@ def shipped_labware(load_name: str) -> Optional[Dict[str, Any]]:
     root = _definitions()
     if root is not None and re.fullmatch(r"[a-z0-9_.]+", load_name) and (root / load_name).is_dir():
       versions = sorted((p for p in (root / load_name).glob("*.json") if p.stem.isdigit()), key=lambda p: int(p.stem))
-      body = json.loads(versions[-1].read_text()) if versions else {}
+      body = json.loads(versions[-1].read_text(encoding="utf-8")) if versions else {}
       columns = body.get("ordering") or []
       kind = body.get("parameters", {}).get("format")
       sizes = {len(column) for column in columns}
@@ -392,7 +392,7 @@ def _latest(load_name: str) -> Optional[dict]:
   if root is None or not (root / load_name).is_dir():
     return None
   versions = sorted((p for p in (root / load_name).glob("*.json") if p.stem.isdigit()), key=lambda p: int(p.stem))
-  return json.loads(versions[-1].read_text()) if versions else None
+  return json.loads(versions[-1].read_text(encoding="utf-8")) if versions else None
 
 
 def block_overlap(load_name: str) -> Optional[float]:
@@ -414,7 +414,7 @@ def engage_height(load_name: str) -> Optional[float]:
   if root is None or not (root / load_name).is_dir():
     return None
   versions = sorted((p for p in (root / load_name).glob("*.json") if p.stem.isdigit()), key=lambda p: int(p.stem))
-  height = json.loads(versions[-1].read_text()).get("parameters", {}).get("magneticModuleEngageHeight") if versions else None
+  height = json.loads(versions[-1].read_text(encoding="utf-8")).get("parameters", {}).get("magneticModuleEngageHeight") if versions else None
   return float(height) if height else None
 
 
@@ -986,9 +986,9 @@ def emit(planned: OpentronsPlan, *, source: str = "") -> str:
 
   profile, protocol = planned.profile, planned.protocol
   lines = [
-    f'"""{protocol.name}',
+    f'"""{in_docstring(protocol.name)}',
     "",
-    f"Written by steadyhand {__version__}" + (f" from {source}" if source else "") + f" for an {profile.title}.",
+    f"Written by steadyhand {__version__}" + (f" from {in_docstring(source)}" if source else "") + f" for an {profile.title}.",
     "Change the protocol file and write this again; edits made here are lost.",
     '"""',
     "",
@@ -1156,7 +1156,7 @@ def simulate(script: str, profile: Profile) -> Simulation:
   if command:
     with tempfile.TemporaryDirectory() as folder:
       path = Path(folder) / "protocol.py"
-      path.write_text(script)
+      path.write_text(script, encoding="utf-8")
       try:
         done = subprocess.run([command, str(path)], capture_output=True, text=True, timeout=1800)
       except (OSError, subprocess.TimeoutExpired) as error:
