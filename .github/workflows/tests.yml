@@ -21,3 +21,27 @@ jobs:
         run: pip install -e ".[dev]"
       - name: Test
         run: pytest -q
+
+  # What the README tells a new user to do, on the machines they have.
+  readme:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install ".[opentrons]"
+      - run: steadyhand demo --no-render
+      - run: steadyhand setup-ot2
+      - run: steadyhand rehearse examples/opentrons/ot2_transfer.py --no-render
+      - run: steadyhand rehearse examples/bench_test.yaml --robot opentrons-ot2 --no-render
+      - run: steadyhand rehearse examples/bench_test.yaml --robot opentrons-flex --no-render
+      - name: The rest of the tests
+        if: runner.os != 'Linux'
+        run: |
+          pip install pytest pypdf
+          pytest -q
