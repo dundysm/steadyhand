@@ -48,6 +48,9 @@ keep `report.txt`: it is the prediction your run is compared with.
 - **Opentrons.** Import `steadyhand-out/protocol.py` in the Opentrons App like any Python
   protocol, set the deck up as the app shows it, and check it matches the plan steadyhand
   printed. Run your usual labware checks before you start.
+  The program expects the 8-channel pipette on the left mount and, on the Flex, the trash bin in
+  slot A3; the app says so when it analyses the file if your robot differs. If you change either
+  in `protocol.py`, say so in your report: the rehearsal was of the file as written.
 - **Hamilton.** `protocol.py` is a PyLabRobot script, so the STARlet has to be set up to be
   driven by PyLabRobot and not by Venus. If it is not, this run is not a quick one, and a
   report from an Opentrons robot is just as useful.
