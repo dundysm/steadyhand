@@ -1,8 +1,5 @@
 <p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/logo-dark.svg">
-    <img src="docs/logo-light.svg" alt="steadyhand" width="360">
-  </picture>
+  <img src="docs/hero.png" alt="steadyhand: eight pipette tips holding blue liquid in the first column of a clear 96-well plate" width="820">
 </p>
 
 <p align="center">
